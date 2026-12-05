@@ -671,7 +671,7 @@ Other load-bearing details:
 
 **One text builder.** `DB.notif.text(item, mode)` in `js/storage.js` is the only place a reminder's words are decided, and every path calls it. There used to be two: `notifTexts()` in app.js read live `DB` data but was reachable **only** from the in-app bar, while `titleFor`/`bodyFor` in notify.js read only `item.payload`, passed just `{n}`, and then **stripped** any placeholder they could not fill — and *that* one fed the OS notifications, the web notifications and the catch-up. `'{cur} of {goal} ml'` was therefore delivered to phones reading literally **"of ml"**.
 
-> The rule that keeps it gone: **nothing is stripped.** Each branch fills every placeholder its key declares, and where a value is genuinely unavailable it selects a *different key* (`_plan`, `_first`, `_done`, `_nop`). A stray `{` in the output is now a visible defect. The regression test is one line — assert no `{` in any `text()` output across the horizon.
+> The rule that keeps it gone: **nothing is stripped.** Each branch fills every placeholder its key declares, and where a value is genuinely unavailable it selects a *different key* (`_ahead`, `_done`, `_plain` since v445; `_plan`, `_first`, `_nop` before). A stray `{` in the output is now a visible defect. The regression test is one line — assert no `{` in any `text()` output across the horizon.
 
 **Per-date scheduling.** `scheduleForDate(iso, opts)` is the single source of truth, and it is per-**date** because every condition it applies is a property of a specific day: is it a training day, is the streak unextended, has the goal already been met. `scheduleAll()` is a today shim; `scheduleAhead(days)` is what the native path arms.
 

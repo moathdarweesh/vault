@@ -2,6 +2,77 @@
 
 One section per release since v309, newest first, moved verbatim from `CLAUDE.md` in v401 (batch 6 of the 2026-09-25 review; `docs/REVIEW-2026-09-25.md`). `CLAUDE.md` is the guide and the authority for how the app works now. A section here records what one release changed and why, in the words written at the time, so a later section — or the guide — can supersede what an earlier one says.
 
+## v445 — a reminder says the gist and nothing else
+
+**The owner, in his words:** «بدي إياك الإشعارات تطورها. في أشياء مو لازم تكون موجودة في
+الإشعارات، مثلا الكرياتين مو لازم تكتب لي 2 من 1 أو 1 من 2. في إشعارات التمارين حدثها … حط
+الأشياء المهمة، مو لازم تكتب تفاصيل في الإشعار، حط المختصر المفيد تماما.»
+
+**What each reminder said, and says now** (title / body, Arabic; the English mirrors it):
+
+| Reminder | Before | Now |
+|---|---|---|
+| Workout | «دفع — 6 تمارين» / «آخر مرة: ضغط الصدر 80 كغ × 8.» | «تمرين اليوم: دفع» / «استعدّ له.» |
+| Supplement | «كرياتين» / «الجرعة 2 من 2 اليوم.» | «كرياتين» / «حان موعد الجرعة.» |
+| Water | «1500 من 2500 مل» / «بقي 1000 مل — نحو 4 أكواب.» | «حان وقت شرب الماء» / «بقي نحو 4 أكواب.» |
+| Meal | «الغداء — بقي 850 سعرة» / «ومتبقٍّ 70 غ بروتين.» | «الغداء» / «بقي 850 سعرة اليوم.» |
+| Missed workout | «لم تسجّل تمرينًا اليوم» / «كان المخطَّط دفع. لا بأس؛ إن انتهى اليوم بلا جلسة سُجِّل يومًا بلا تمرين.» | «لم تسجّل تمرينًا اليوم» / «المخطَّط: دفع.» |
+| Streak | «سلسلة 9 أيام على المحك» / «أي نشاط مسجّل قبل منتصف الليل يكفي.» | unchanged |
+
+**Two of the removed details were wrong as well as long.** The dose counter ran over every
+dose of the day, not over the doses of one supplement: a single creatine dose taken after
+another supplement read «الجرعة 2 من 2». And the workout reminder quoted the last set of the
+newest session, whatever exercise that was, on a day that might train something else.
+
+**Small things that came with it.** A day with no name of its own (the editor saves a blank
+name as «Workout») takes the plain title «تمرين اليوم»; the label would name nothing. The
+workout body is «استعدّ له.», true half an hour before the usual time (the default) and at a
+fixed one alike. Once the calorie target is met no meal reminder is sent at all (`stillDue`,
+as before); a remainder that rounds to nothing says «بلغتَ هدف السعرات اليوم.» where it read
+«بقي 0 سعرة». A reminder armed for a later day carries no figure of that day: «كوب واحد
+الآن.», «حان وقت الوجبة.». The scheduling payloads no longer carry the counters nobody reads.
+
+**Found by the review, and older than this release: the one figure left could be stale.**
+Today's alarms are handed to the phone with their words baked in, and only a saved session, a
+settings change or the next foreground re-armed them. A water reminder armed in the morning
+therefore said «10 cups to go» in the evening although the cups had been logged since, and it
+still came after the goal was met. Now a write that moves today's water or calories re-arms
+the alarms (`remindFigures` on `vault:save-state`, on the same once-per-burst queue as a saved
+session): the figure is the one of the last log, and a goal met withdraws what was left of the
+day's reminders.
+
+**The rule in the code.** The spec asked every body for a number from the user's own data;
+by the owner's word a reminder is now its subject and at most one fact needed to act on it.
+What stays: no praise, no guilt («not logged», never «you missed»), no «tap here», and
+nothing stripped: `DB.notif.text` selects a different key rather than leave a hole.
+
+**Left out on purpose, the owner's to call.** The «لا بأس؛ …» half of the missed-workout body
+was his own v418 wording for «not binding»; it went with the rest of the detail, and the title
+still says «not logged», never «missed». A dose's own amount («5 غ») is not printed.
+
+**Tests.** `scripts/test-notif-events.js` gains the re-arm case (a save that moves neither
+figure re-arms nothing; two drinks in a burst re-arm once; a meal re-arms again).
+`scripts/test-i18n.js` section F, which held the unit of the weight the workout
+reminder quoted, now holds the new rule through the real builder in both languages: the
+workout title is the day and nothing else, today and armed ahead; a blank day name takes the
+plain title; no figure on a dose; no millilitres; no protein line; the calories left, and the
+sentence at the target; the missed-workout body in one sentence. Eighteen plants in
+memory, each a piece of the old detail put back (or the re-arm taken out), each refused, the
+repo's bytes unchanged. One check of mine was inert until the review: an Arabic unit word
+is not found by `\b`, which follows ASCII letters only.
+
+**Seen for real.** The running app in a browser, Arabic/dark and English/light at 375 px: the
+nine wordings as the builder returns them, the in-app bar raised with the workout and the
+supplement reminders (whole, uncut, on the two lines the bar has), and the notifications page
+listing what is coming up in the same words. Not seen: the phone's own shade. It shows the
+same two strings, and takes the new ones when the app is next opened (every foreground re-arms
+the week ahead); an alarm armed before the update keeps its old words until then.
+
+**A review, read-only, from two angles** (the words in both languages; the builder, its
+leftovers and the delivery paths), each finding argued against by a second reader: no blocker. One older defect found and fixed in this release (the stale figure, above), six smaller points acted on (the workout body that was false half an hour early, the water title said whole, two leftover payload counters, an inert Arabic check, the missed body unheld by any test, three stale lines), two refuted.
+
+**The gate.** `npm run verify`: 83 contracts, lint clean, 38 suites passed and none failed (271 s pooled).
+
 ## v444 — on Food the «+» stands above the floating rest bar
 
 **The item v437 and v443 left open, and the owner's decision.** A rest started in the guided run

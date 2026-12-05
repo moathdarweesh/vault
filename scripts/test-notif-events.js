@@ -114,6 +114,30 @@ const ROOT = path.resolve(__dirname, '..');
   });
   assert.deepEqual(resync, { now: 0, later: 1 },
     'two vault:session-saved in a row re-sync the alarms once, after the debounce (want {now:0, later:1}): ' + JSON.stringify(resync));
+  // v445: A DRINK OR A MEAL LOGGED RE-ARMS TOO. Today's water and meal reminders carry one figure
+  // («About 4 cups to go.», «850 kcal left today.»), baked into the alarm when it is armed, and a goal
+  // met is silent only for an alarm armed AFTER it. Every write fires vault:save-state; only one that
+  // moves today's water or calories may reach the alarms, once per burst.
+  const figures = await page.evaluate(async () => {
+    const real = window.Notify;
+    let n = 0;
+    const wait = () => new Promise((r) => setTimeout(r, 2200));   // the debounce is 1500 ms
+    const today = todayISO();
+    DB.nutrition.setTargets({ calories: 2000, protein: 150, carbs: 200, fat: 60 });
+    await wait();                                                // whatever boot or the line above queued has run
+    window.Notify = Object.assign({}, real, { sync: () => { n += 1; return Promise.resolve({ ok: true }); } });
+    try {
+      DB.prefs.setUnit(DB.prefs.get().unit === 'lb' ? 'kg' : 'lb'); DB.prefs.setUnit('kg');   // two writes that move neither figure
+      await wait(); const idle = n;
+      DB.water.add(today, 250); DB.water.add(today, 250);
+      const now = n; await wait(); const water = n;
+      DB.foodLogs.add(today, { name: 'QA meal', servings: 1, calories: 400, protein: 30, carbs: 40, fat: 10, source: 'manual' });
+      await wait(); const food = n;
+      return { idle, now, water, food };
+    } finally { window.Notify = real; }
+  });
+  assert.deepEqual(figures, { idle: 0, now: 0, water: 1, food: 2 },
+    'a save that moves neither figure re-arms nothing; two drinks in one burst re-arm once, after the debounce; a meal re-arms again (want {idle:0, now:0, water:1, food:2}): ' + JSON.stringify(figures));
   assert.deepEqual(got.afterRemindersChanged, ['armNotifications', 'syncRemindersOrWarn'],
     'vault:reminders-changed did not run the pair in order: ' + JSON.stringify(got.afterRemindersChanged));
   assert.deepEqual(got.afterUnrelated, [],

@@ -3339,7 +3339,7 @@ const DB = {
           // fixes 09:00 rather than averaging one data point into a guess.
         }
         push(this._clampToWindow(at), 'train', 'train:' + iso,
-          { name: workout.name || '', n: (workout.exerciseIds || []).length });
+          { name: workout.name || '' });
       }
 
       // -- missed -------------------------------------------------------------
@@ -3358,7 +3358,7 @@ const DB = {
           if (!d || !d.at) return;
           // A ticked, linked dose goes quiet — stillDue(), in the guards below.
           push(d.at, 'supps', 'supps:' + (d.id || i) + ':' + iso,
-            { name: d.name || '', i: i + 1, n: ch.supps.doses.length, suppId: d.suppId || null });
+            { name: d.name || '', suppId: d.suppId || null });
         });
       }
 
@@ -3371,7 +3371,7 @@ const DB = {
         ch.food.meals.forEach((m, i) => {
           if (!m || !m.at) return;
           push(m.at, 'food', 'food:' + (m.id || i) + ':' + iso,
-            { name: m.name || '', i: i + 1, n: ch.food.meals.length });
+            { name: m.name || '' });
         });
       }
 
@@ -3450,7 +3450,7 @@ const DB = {
           const tag = 'water:' + iso + ':' + at;
           if (isToday && !o.includeSent && this.alreadySent(tag)) continue;
           if (isToday && !o.includePast && this._min(at) <= nowMin) continue;
-          push(at, 'water', tag, { slot: k, n });
+          push(at, 'water', tag, {});
         }
         // push() appends to `out`, not `kept` — move the new ones across.
         out.slice(waterStart).forEach((it) => kept.push(it));
@@ -3520,31 +3520,18 @@ const DB = {
 
       switch (it.channel) {
         case 'train': {
-          // "Push" used to be baked into the template, which is simply wrong
-          // data on a Legs day — in the one line the user reads at a glance.
+          // THE DAY, AND NOTHING ELSE (v445, the owner: «حط المختصر المفيد تماما»).
+          // Until then the title counted the exercises and the body quoted the
+          // last set of the newest session — whatever exercise that was, often
+          // another day's. The day is named as every screen names it («دفع», not
+          // the stored «Push»; planDayName lives in app.js, which loads after
+          // this file). A day with no name of its own («Workout», the editor's
+          // blank) takes the plain title: the label would name nothing.
           const day = p.name != null ? null : DB.plan.workoutForDate(this._dateOf(iso));
-          // Named as every screen names it — «دفع», not the stored «Push».
-          // planDayName lives in app.js, which loads after this file.
           const stored = p.name || (day && day.name);
-          const name = (stored && typeof planDayName === 'function' ? planDayName(stored) : stored) || tr('notif_ch_train');
-          const n = p.n != null ? p.n : ((day && day.exerciseIds) ? day.exerciseIds.length : 0);
-          const title = F('notif_train_title', { name, n: num(n) });
-          if (!live) return { title, body: F('notif_train_body_plan', { n: num(n) }) };
-          // Last performed set, derived exactly as Home derives it: listAll() is
-          // newest-first and a session's sets stay in performed order, so the
-          // last element of the newest non-empty session IS the set they
-          // finished on.
-          const ls = DB.sessions.listAll().find((x) => x.sets && x.sets.length);
-          const set = ls ? ls.sets[ls.sets.length - 1] : null;
-          const ex = ls ? DB.exercises.getById(ls.exerciseId) : null;
-          if (!set || !ex) return { title, body: F('notif_train_body_first', {}) };
-          const exName = (typeof exDisplayName === 'function') ? exDisplayName(ex) : (ex.name || '');
-          // In the user's unit, as every screen shows it: the stored figure is
-          // kg, and an lb user was handed «100 kg» for the 220 lb they logged.
-          // fmtWeight/unitLabel live in js/ui.js, which loads after this file.
-          const w = (typeof fmtWeight === 'function') ? fmtWeight(set.weight || 0) : num(set.weight || 0);
-          const u = (typeof unitLabel === 'function') ? unitLabel() : 'kg';
-          return { title, body: F('notif_train_body', { ex: exName, w, u, reps: num(set.reps || 0) }) };
+          const name = stored && typeof planDayName === 'function' ? planDayName(stored) : stored;
+          const own = !!name && name !== tr('workout_label') && stored !== 'Workout';
+          return { title: own ? F('notif_train_title', { name }) : F('notif_train_title_plain', {}), body: F('notif_train_body', {}) };
         }
 
         // The evening one (v418): today's planned day, still without a session.
@@ -3560,54 +3547,36 @@ const DB = {
         case 'supps':
           return {
             title: F('notif_supps_title', { name: p.name || tr('notif_ch_supps') }),
-            body: F('notif_supps_body', { i: num(p.i || 1), n: num(p.n || 1) }),
+            // No «dose 1 of 2» (v445): it counted every dose of the day, so a lone
+            // creatine dose read «2 of 2» beside another supplement's.
+            body: F('notif_supps_body', {}),
           };
 
         case 'water': {
-          const goal = DB.water.goal();
-          const cup = DB.water.CUP_ML || 250;
-          // Cups as Arabic counts them: one, two, then 3–10 («كوب واحد»,
-          // «كوبين», «{cups} أكواب») — «نحو 1 أكواب» was the pasted-number
-          // form. GOAL_ML / CUP_ML is 10, so nothing above ten is reachable;
-          // test-i18n.js fails loudly if the goal ever outgrows that.
-          if (!live) {
-            const cups = Math.ceil(goal / cup);
-            return {
-              title: F('notif_water_title_plan', { goal: num(goal) }),
-              body: cups === 1 ? F('notif_water_body_plan_1', {}) : cups === 2 ? F('notif_water_body_plan_2', {})
-                : F('notif_water_body_plan_n', { cups: num(cups) }),
-            };
-          }
-          const cur = DB.water.get(iso);
-          const left = Math.max(0, goal - cur);
-          const title = F('notif_water_title', { cur: num(cur), goal: num(goal) });
-          // No {hours}, by removal rather than by fixing the number. The old
-          // sentence talked about time running out and was scheduled for the
-          // MORNING; millilitres left is true at any hour, and it is the thing
-          // the reminder is actually asking for.
+          // The time for it, and what is left IN CUPS (v445): the millilitres
+          // went with the rest of the detail. Cups as Arabic counts them: one,
+          // two, then 3–10 («كوب واحد», «كوبين», «{cups} أكواب»). GOAL_ML /
+          // CUP_ML is 10, so nothing above ten is reachable; test-i18n.js fails
+          // loudly if the goal ever outgrows that.
+          const title = F('notif_water_title', {});
+          // Armed for a later day: its words are baked now, and that day has no
+          // figure yet. One cup is true at any hour of any day.
+          if (!live) return { title, body: F('notif_water_body_ahead', {}) };
+          const left = Math.max(0, DB.water.goal() - DB.water.get(iso));
           if (left <= 0) return { title, body: F('notif_water_body_done', {}) };
-          const cups = Math.ceil(left / cup);
-          return { title, body: cups === 1 ? F('notif_water_body_1', { left: num(left) }) : cups === 2 ? F('notif_water_body_2', { left: num(left) })
-            : F('notif_water_body_n', { left: num(left), cups: num(cups) }) };
+          const cups = Math.ceil(left / (DB.water.CUP_ML || 250));
+          return { title, body: cups === 1 ? F('notif_water_body_1', {}) : cups === 2 ? F('notif_water_body_2', {}) : F('notif_water_body_n', { cups: num(cups) }) };
         }
 
         case 'food': {
-          const meal = p.name || tr('notif_ch_food');
-          const tg = DB.nutrition.get().targets || {};
-          const goalK = Math.round(Number(tg.calories) || 0);
-          const goalP = Math.round(Number(tg.protein) || 0);
-          if (!live) {
-            return {
-              title: F('notif_food_title_plan', { meal, kcal: num(goalK) }),
-              body: F('notif_food_body_plan', { p: num(goalP) }),
-            };
-          }
-          const tot = DB.foodLogs.totalsForDate(iso);
-          const kcal = Math.max(0, Math.round(goalK - (tot.calories || 0)));
-          const prot = Math.max(0, Math.round(goalP - (tot.protein || 0)));
-          const title = F('notif_food_title', { meal, kcal: num(kcal) });
-          if (prot <= 0) return { title, body: F('notif_food_body_nop', {}) };
-          return { title, body: F('notif_food_body', { p: num(prot) }) };
+          // The meal, and the calories left today (v445): the protein line went
+          // with the rest of the detail. At or past the target it says so,
+          // where it used to read «0 kcal left».
+          const title = F('notif_food_title', { meal: p.name || tr('notif_ch_food') });
+          if (!live) return { title, body: F('notif_food_body_ahead', {}) };
+          const goalK = Math.round(Number((DB.nutrition.get().targets || {}).calories) || 0);
+          const kcal = Math.round(goalK - (DB.foodLogs.totalsForDate(iso).calories || 0));
+          return { title, body: kcal > 0 ? F('notif_food_body', { kcal: num(kcal) }) : F('notif_food_body_done', {}) };
         }
 
         // Armed only from a 7-day run (_streakEndingBefore ≥ 7): «سلسلة 7 أيام»

@@ -6,7 +6,8 @@
 // review (batch 4) found what that leaves open: dialect in the destructive
 // dialogs («بتصير فاضية», «صار خطأ»), a number pasted in front of one fixed
 // plural («1 أسابيع», «كل 1 ساعات», «1 weeks ago»), a reminder that printed kg
-// to an lb user, and one concept named three ways on neighbouring screens.
+// to an lb user (since v445 no reminder quotes a weight; contract 66 holds the
+// unit rule), and one concept named three ways on neighbouring screens.
 //
 // Each check REFUSES THE WRONG FORM rather than pinning today's wording, so a
 // later rewording stays free — except the count ladders, where the form IS the
@@ -103,7 +104,7 @@ for (const [k, en] of Object.entries(I18N.en)) {
   if (typeof en !== 'string' || k in TERM_EXCEPTIONS) continue;
   for (const [enRe, arRe, why] of TERMS) if (enRe.test(en) && !arRe.test(strip(I18N.ar[k] || ''))) bad('#13', `${k}: ${why} — EN «${en}», AR «${I18N.ar[k]}»`);
 }
-const UNIT_WORDS = { 'جم': 'a gram is «غ», as unit_g, rec_g and notif_food_body write it', 'كغم': 'the weight unit is unitLabel()\'s, as on every screen' };
+const UNIT_WORDS = { 'جم': 'a gram is «غ», as unit_g and rec_g write it', 'كغم': 'the weight unit is unitLabel()\'s, as on every screen' };
 for (const [k, v] of AR) for (const w of words(v)) if (Object.hasOwn(UNIT_WORDS, w)) bad('#13', `${k}: «${w}» — ${UNIT_WORDS[w]}; «${v}»`);
 
 // ── C. GRAMMAR, KEY BY KEY (#11 #15) ────────────────────────────────────────
@@ -190,22 +191,22 @@ const outputs = [];
 const note = (item, mode) => { const r = c.DB.notif.text(item, mode); outputs.push(r.title, r.body); return r; };
 const cupsMax = Math.ceil(c.DB.water.GOAL_ML / c.DB.water.CUP_ML);
 if (cupsMax > 10) bad('#5', `the water goal is ${cupsMax} cups — the cup forms stop at ten; add a _many form («{cups} كوباً»)`);
-const CUPS = { 1000: { ar: 'نحو 6 أكواب.', en: 'about 6 cups.' }, 2000: { ar: 'نحو كوبين.', en: 'about 2 cups.' }, 2400: { ar: 'نحو كوب واحد.', en: 'about 1 cup.' } };
+const CUPS = { 1000: { ar: 'بقي نحو 6 أكواب.', en: 'About 6 cups to go.' }, 2000: { ar: 'بقي نحو كوبين.', en: 'About 2 cups to go.' }, 2400: { ar: 'بقي نحو كوب واحد.', en: 'About 1 cup to go.' } };
 let drunk = 0;
 for (const [ml, want] of Object.entries(CUPS)) {
   c.DB.water.add(today, Number(ml) - drunk); drunk = Number(ml);
   for (const l of ['ar', 'en']) {
     lang(l);
     const { body } = note({ channel: 'water', date: today });
-    if (!body.includes(want[l])) bad('#5', `water reminder at ${ml} of ${c.DB.water.GOAL_ML} ml (${l}): «${body}» — want «${want[l]}»`);
+    if (body !== want[l]) bad('#5', `water reminder at ${ml} of ${c.DB.water.GOAL_ML} ml (${l}): «${body}» — want «${want[l]}», the cups and nothing beside them (v445)`);
   }
 }
-const planCups = { ar: cupsMax === 1 ? 'نحو كوب واحد' : cupsMax === 2 ? 'نحو كوبين' : `نحو ${cupsMax} أكواب`, en: `About ${cupsMax} cup${cupsMax === 1 ? '' : 's'}` };
 const STREAK_TITLE = { ar: { 7: 'سلسلة 7 أيام', 12: 'سلسلة 12 يوماً' }, en: { 7: '7-day streak', 12: '12-day streak' } };
 for (const l of ['ar', 'en']) {
   lang(l);
   const plan = note({ channel: 'water', date: c.addDaysISO(today, 1) }, 'plan').body;
-  if (!plan.includes(planCups[l])) bad('#5', `water reminder armed ahead (${l}): «${plan}» — want «${planCups[l]}»`);
+  // Armed for a later day its words are baked now: that day has no figure yet, so it carries none (v445).
+  if (plan !== I18N[l].notif_water_body_ahead || /[0-9٠-٩]/.test(plan)) bad('#5', `water reminder armed ahead (${l}): «${plan}» — want «${I18N[l].notif_water_body_ahead}», with no figure`);
   for (const [n, w] of Object.entries(STREAK_TITLE[l])) {
     const { title } = note({ channel: 'streak', date: today, payload: { n: Number(n) } });
     if (!title.includes(w)) bad('#5', `streak reminder, ${n} days (${l}): «${title}» — want «${w}»`);
@@ -215,19 +216,52 @@ for (const l of ['ar', 'en']) {
   if (title !== one) bad('#5', `the one-reminder summary (${l}): «${title}» — want «${one}»`);
 }
 
-// ── F. THE WORKOUT REMINDER SPEAKS THE USER'S UNIT (#12) ────────────────────
-// Weights are stored in kg; every screen converts through fmtWeight/unitLabel.
+// ── F. A REMINDER SAYS THE GIST AND NOTHING ELSE (v445) ────────────────────
+// The owner: «مو لازم تكتب تفاصيل في الإشعار، حط المختصر المفيد تماما». Until
+// then this section held the unit of the weight the workout reminder quoted
+// («Last time: … 220.5 lb × 5»); the reminder quotes no set now, so what is
+// held is that the detail stays out: no counter on a dose, no figure on a
+// workout, no millilitres, no protein. A session is logged first, so a
+// builder that still reached for «last time» would have a set to quote.
 const ex = c.DB.exercises.list()[0];
 c.DB.sessions.add({ exerciseId: ex.id, date: today, sets: [{ reps: 5, weight: 100 }] });
-const trainBody = () => note({ channel: 'train', date: today, payload: { name: 'Push', n: 2 } }).body;
-c.DB.prefs.setUnit('lb');
+const FIGURE = /[0-9٠-٩]/;
 for (const l of ['ar', 'en']) {
   lang(l);
-  const body = trainBody();
-  if (!body.includes('220.5 lb') || /\bkg\b|كغم/.test(body)) bad('#12', `workout reminder, an lb user whose last set was 100 kg (${l}): «${body}» — want «220.5 lb»`);
+  // app.js's planDayName is loaded further down (section G); the builder guards on it the same way.
+  const day = typeof c.planDayName === 'function' ? c.planDayName('Push') : 'Push';
+  const train = note({ channel: 'train', date: today, payload: { name: 'Push', n: 6 } });
+  if (train.title !== I18N[l].notif_train_title.replace('{name}', day)) bad('v445', `workout reminder (${l}): the title is «${train.title}» — want the day and nothing else, «${I18N[l].notif_train_title.replace('{name}', day)}»`);
+  if (train.body !== I18N[l].notif_train_body || FIGURE.test(train.title + train.body)) bad('v445', `workout reminder (${l}): «${train.title}» / «${train.body}» — no count and no set of last time`);
+  const ahead = note({ channel: 'train', date: c.addDaysISO(today, 1), payload: { name: 'Push' } }, 'plan');
+  if (ahead.title !== train.title || ahead.body !== train.body) bad('v445', `workout reminder armed ahead (${l}) reads «${ahead.title}» / «${ahead.body}», today's «${train.title}» / «${train.body}» — one wording at any hour`);
+  // The editor saves a blank day name as the literal 'Workout': the label names nothing.
+  for (const blank of ['Workout', '']) {
+    const plain = note({ channel: 'train', date: today, payload: { name: blank } }).title;
+    if (blank && plain !== I18N[l].notif_train_title_plain) bad('v445', `workout reminder for a day named «${blank}» (${l}): «${plain}» — want the plain «${I18N[l].notif_train_title_plain}»`);
+    if (/[:：]\s*$/.test(plain)) bad('v445', `workout reminder (${l}) ends on its colon: «${plain}»`);
+  }
+  const dose = note({ channel: 'supps', date: today, payload: { name: 'Creatine', i: 2, n: 1 } });
+  if (dose.title !== 'Creatine' || dose.body !== I18N[l].notif_supps_body || FIGURE.test(dose.body)) bad('v445', `supplement reminder (${l}): «${dose.title}» / «${dose.body}» — the name, and no «dose 2 of 1»`);
+  const water = note({ channel: 'water', date: today });
+  // \b follows ASCII letters only: after an Arabic word it never matches, so the unit is bounded by letters of any script.
+  if (/\bml\b|(?<!\p{L})مل(?!\p{L})/u.test(water.title + ' ' + water.body) || FIGURE.test(water.title)) bad('v445', `water reminder (${l}) still counts millilitres: «${water.title}» / «${water.body}»`);
+  const miss = note({ channel: 'missed', date: today, payload: { name: 'Push' } });
+  if (miss.title !== I18N[l].notif_missed_title || miss.body !== I18N[l].notif_missed_body.replace('{slot}', day) || /[.؛;:]\s*\S.*[.؛;]\s*\S/.test(miss.body)) bad('v445', `missed-workout reminder (${l}): «${miss.title}» / «${miss.body}» — the planned day in one sentence, and no second one`);
+  c.DB.nutrition.setTargets({ calories: 2000, protein: 150, carbs: 200, fat: 60 });
+  const meal = note({ channel: 'food', date: today, payload: { name: 'QA lunch' } });
+  if (meal.title !== 'QA lunch' || meal.body !== I18N[l].notif_food_body.replace('{kcal}', c.fmtNum(2000))) bad('v445', `meal reminder with nothing logged (${l}): «${meal.title}» / «${meal.body}» — the meal, and the calories left`);
+  if (/protein|بروتين/i.test(meal.title + meal.body)) bad('v445', `meal reminder (${l}) still carries the protein line: «${meal.body}»`);
+  const mealAhead = note({ channel: 'food', date: c.addDaysISO(today, 1), payload: { name: 'QA lunch' } }, 'plan');
+  if (mealAhead.body !== I18N[l].notif_food_body_ahead || FIGURE.test(mealAhead.body)) bad('v445', `meal reminder armed ahead (${l}): «${mealAhead.body}» — no figure of a day that has none yet`);
 }
-c.DB.prefs.setUnit('kg');
-if (!trainBody().includes('100 kg')) bad('#12', `workout reminder, a kg user (en): «${trainBody()}» — want «100 kg»`);
+// At or past the target the meal reminder says so; it used to read «0 kcal left».
+c.DB.foodLogs.add(today, { name: 'QA feast', servings: 1, calories: 2400, protein: 10, carbs: 10, fat: 10, source: 'manual' });
+for (const l of ['ar', 'en']) {
+  lang(l);
+  const over = note({ channel: 'food', date: today, payload: { name: 'QA lunch' } }).body;
+  if (over !== I18N[l].notif_food_body_done) bad('v445', `meal reminder past the calorie target (${l}): «${over}» — want «${I18N[l].notif_food_body_done}»`);
+}
 for (const s of outputs) if (s.includes('{')) bad('#5', `a reminder left a placeholder unfilled: «${s}»`);
 
 // ── G. A BLANK DAY NAME READS AS THE UI'S OWN WORD (#8) ─────────────────────
@@ -300,7 +334,7 @@ for (const [k, form] of Object.entries(FORMS)) {
   if (!(k in I18N.en) || !(k in I18N.ar)) bad('#5', `${k} is missing from ${k in I18N.en ? 'the Arabic dictionary' : k in I18N.ar ? 'the English dictionary' : 'both dictionaries'}`);
   else if (!I18N.ar[k].includes(form)) bad('#5', `${k}: «${I18N.ar[k]}» — want «${form}»`);
 }
-const BARE = { 'js/app.js': ['rest_min_go', 'min_logged_sub', 'back_sub', 'notif_every_hours', 'notif_sum_water'], 'js/storage.js': ['notif_water_body', 'notif_water_body_plan', 'notif_streak_title', 'notif_summary_title'] };
+const BARE = { 'js/app.js': ['rest_min_go', 'min_logged_sub', 'back_sub', 'notif_every_hours', 'notif_sum_water'], 'js/storage.js': ['notif_water_body', 'notif_streak_title', 'notif_summary_title'] };
 for (const [f, keys] of Object.entries(BARE)) {
   const s = f === 'js/app.js' ? app : read(f);
   for (const k of keys) if (new RegExp(`\\b(?:t|F)\\('${k}'`).test(s)) bad('#5', `${f} still reads the one-form '${k}' — «${I18N.ar[k]}» at every count`);
@@ -358,4 +392,4 @@ if (problems.length) {
   for (const p of problems.slice().sort((a, b) => rank(a.id) - rank(b.id))) console.error(`  ${p.id.padEnd(4)} ${p.msg}`);
 }
 assert.equal(problems.length, 0, `${problems.length} i18n problem(s), listed above`);
-console.log(`PASS  i18n: no dialect marker in ${AR.length} Arabic values or ${catalogStrings} catalogue strings; one term per concept; the count ladders (relative dates, streaks, reminders) agree in both languages; reminders speak the user's unit; raw errors never reach the screen`);
+console.log(`PASS  i18n: no dialect marker in ${AR.length} Arabic values or ${catalogStrings} catalogue strings; one term per concept; the count ladders (relative dates, streaks, reminders) agree in both languages; a reminder says the gist and nothing else; raw errors never reach the screen`);

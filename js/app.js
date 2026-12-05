@@ -12,7 +12,7 @@
 // build. The literal below is the fallback (file://, or a stripped query) and is
 // still bumped by `npm run release` — see CLAUDE.md "CACHE WORKFLOW".
 const VAULT_BUILD = (() => {
-  const FALLBACK = 'v444';
+  const FALLBACK = 'v445';
   try {
     const src = (document.currentScript && document.currentScript.src) || '';
     const m = src.match(/[?&]v=(\d+)/);
@@ -826,6 +826,27 @@ window.addEventListener('vault:reminders-changed', () => {
   // first, then run the OS sequence, which is what reports a failure to the user.
   try { armNotifications(); } catch (_) {}
   syncRemindersOrWarn();
+});
+// A DRINK OR A MEAL LOGGED RE-ARMS TODAY'S ALARMS (v445). Today's water and
+// meal reminders carry one figure («بقي نحو 4 أكواب», «بقي 850 سعرة اليوم»),
+// and the OS holds the words baked when the alarm was armed; whether the
+// reminder is still due at all (DB.notif.stillDue: a goal met is silent) was
+// answered then too. Until v445 only a saved session, a settings change and
+// the next foreground re-armed, so a reminder armed in the morning could say
+// «10 cups to go» in the evening, hours after the goal was met. Every write
+// fires vault:save-state; only one that MOVED today's water or calories
+// re-syncs, on the same once-per-burst queue as a saved session. A page that
+// could not read the figures when this line ran starts from null, and its
+// first reading re-syncs once: one sync too many, never a change swallowed.
+function remindFigures() {
+  try { const d = todayISO(); return d + '|' + DB.water.get(d) + '|' + Math.round(DB.foodLogs.totalsForDate(d).calories || 0); } catch (_) { return null; }
+}
+let __remindFigures = remindFigures();
+window.addEventListener('vault:save-state', () => {
+  const now = remindFigures();
+  if (now === null || now === __remindFigures) return;
+  __remindFigures = now;
+  queueAlarmResync();
 });
 
 // ===========================================================================

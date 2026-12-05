@@ -1096,46 +1096,45 @@ const I18N = {
     // Wording rules from the spec, and they are not decoration: title <= 38
     // chars or the OS truncates it; no exclamation marks, no praise, no threat,
     // no "tap here" (the action lives in the buttons); "not logged", never
-    // "you missed" — zero guilt language; and the body carries a NUMBER from
-    // the user's own data rather than a motivational sentence.
-    // '{name}' is the workout slot's OWN name. The template used to bake the
-    // word "Push", which is wrong data on a Legs day, in the one line the user
-    // reads at a glance.
-    notif_train_title: '{name} — {n} exercises',
-    notif_train_body: 'Last time: {ex} {w} {u} × {reps}.',
-    // Used when there is no previous set to quote, and when the alarm was armed
-    // days ahead and "last time" would be stale by the hour it fires. A branch
-    // picks a different key; it never passes a template with an empty hole.
-    notif_train_body_first: 'Your first logged session starts here.',
-    notif_train_body_plan: '{n} exercises in this session.',
+    // "you missed" — zero guilt language.
+    // THE GIST AND NOTHING ELSE (v445; the owner: «مو لازم تكتب تفاصيل في
+    // الإشعار، حط المختصر المفيد تماما»). A reminder says what it is for, and
+    // at most ONE fact needed to act on it. Out, by his word: a counter («Dose
+    // 1 of 2»: it counted every dose of the day, so a lone creatine dose read
+    // «2 of 2»), the last set of the last session under a workout reminder (a
+    // set of another day's exercise, as often as not), millilitres beside the
+    // cups, protein beside the calories, and the sentence that explained what
+    // a day without a session becomes. The rule this replaces asked every body
+    // for a number from the user's data.
+    // '{name}' is the workout slot's OWN name, as every screen prints it. A day
+    // with no name of its own takes the plain title: «Today's workout: Workout»
+    // names nothing.
+    notif_train_title: 'Today’s workout: {name}',
+    notif_train_title_plain: 'Today’s workout',
+    // True in both modes: half an hour before the usual time (the default), and at a fixed one.
+    notif_train_body: 'Get ready.',
     notif_supps_title: '{name}',
-    notif_supps_body: 'Dose {i} of {n} today.',
-    notif_water_title: '{cur} of {goal} ml',
-    // NOT "{hours} hours left in your day" — that sentence talked about time
-    // running out and was scheduled for the MORNING. Millilitres left is true
-    // at any hour, and it is what the reminder is actually asking for.
-    notif_water_body_1: '{left} ml to go — about 1 cup.', notif_water_body_2: '{left} ml to go — about 2 cups.', notif_water_body_n: '{left} ml to go — about {cups} cups.',
+    notif_supps_body: 'Time for your dose.',
+    notif_water_title: 'Time to drink water',
+    // What is left, in cups: true at any hour, and the thing the reminder asks
+    // for. (Never "{hours} hours left in your day": it was armed for the morning.)
+    notif_water_body_1: 'About 1 cup to go.', notif_water_body_2: 'About 2 cups to go.', notif_water_body_n: 'About {cups} cups to go.',
     notif_water_body_done: 'Goal reached for today.',
-    notif_water_title_plan: 'Water — {goal} ml today',
-    notif_water_body_plan_1: 'About 1 cup across your day.', notif_water_body_plan_2: 'About 2 cups across your day.', notif_water_body_plan_n: 'About {cups} cups across your day.',
-    notif_food_title: '{meal} — {kcal} kcal left',
-    notif_food_body: '{p} g protein still to go.',
-    notif_food_body_nop: 'Protein target already met.',
-    notif_food_title_plan: '{meal} — {kcal} kcal',
-    notif_food_body_plan: '{p} g protein is the day’s target.',
+    // Armed for a later day, its words are baked now: no figure of that day exists yet.
+    notif_water_body_ahead: 'One cup now.',
+    notif_food_title: '{meal}',
+    notif_food_body: '{kcal} kcal left today.',
+    notif_food_body_done: 'Calorie target reached for today.',
+    notif_food_body_ahead: 'Time for this meal.',
     notif_streak_title_n: '{n}-day streak at risk', notif_streak_title_many: '{n}-day streak at risk',
     notif_streak_body: 'Any logged activity before midnight counts.',
-    // The missed-workout channel (v418). Not binding, by the owner's word: it
-    // names what was planned and what the day becomes without a session, and
-    // nothing is owed. {slot} is the day's own slot name, as {name} above.
-    // THE BODY MUST FIT THE BAR'S TWO LINES (v441; the owner, shown v440's «…»
-    // on it: «Shorten it»): 59 characters beside {slot}. Measured in the app's
-    // own fonts, that is whole for every day name the app writes itself (the
-    // longest is «Shoulders») from 320 px up at both text sizes; the sentence
-    // before it, 103 characters, was whole at 430 px only.
-    // scripts/test-skips.js holds the count: measure again before it grows.
+    // The missed-workout channel (v418). Not binding, by the owner's word:
+    // "not logged", the plan named, and nothing owed. {slot} is the day's own
+    // slot name, as {name} above. The body was two sentences until v445; it
+    // had to be cut to the bar's two lines once already (v441, «Shorten it»).
+    // scripts/test-skips.js holds its length: measure again before it grows.
     notif_missed_title: 'No workout logged today',
-    notif_missed_body: 'Planned: {slot}. No pressure: it can stay a day without training.',
+    notif_missed_body: 'Planned: {slot}.',
     notif_summary_title_1: '1 reminder today',
     notif_perm_title: 'Reminders, on your terms',
     notif_perm_body: 'Six reminders, all inside your day window, each one switchable on its own.',
@@ -2263,31 +2262,30 @@ const I18N = {
     pr_both: 'رقم قياسي!',
 
     // ---- الإشعارات (APPLY-notifications.md §4) ------------------------------
-    // {name} اسم حصّة اليوم نفسها. كان القالب يخبز كلمة «دفع» حرفياً، وهي
-    // معلومة خاطئة في يوم أرجل — في السطر الوحيد الذي يُقرأ بلمحة.
-    notif_train_title: '{name} — {n} تمارين',
-    notif_train_body: 'آخر مرة: {ex} {w} {u} × {reps}.',
-    notif_train_body_first: 'أول جلسة مسجّلة تبدأ من هنا.',
-    notif_train_body_plan: '{n} تمارين في هذه الجلسة.',
+    // المختصر المفيد ولا شيء غيره (v445، بطلب المالك): التذكير يقول لِمَ جاء،
+    // ومعلومة واحدة على الأكثر تلزم للتصرّف. خرج منه: عدّاد الجرعات، وآخر
+    // مجموعة تحت تذكير التمرين، والملّيلترات بجانب الأكواب، والبروتين بجانب
+    // السعرات. {name} اسم حصّة اليوم نفسها كما تكتبه كلّ شاشة؛ واليوم الذي لا
+    // اسم له يأخذ العنوان المجرّد.
+    notif_train_title: 'تمرين اليوم: {name}',
+    notif_train_title_plain: 'تمرين اليوم',
+    notif_train_body: 'استعدّ له.',
     notif_supps_title: '{name}',
-    notif_supps_body: 'الجرعة {i} من {n} اليوم.',
-    notif_water_title: '{cur} من {goal} مل',
-    // ليست «بقي {hours} ساعات على نهاية يومك» — تلك الجملة تتحدّث عن وقت ينفد
-    // وكانت مجدولة صباحاً. المتبقّي بالملّيلتر صحيح في أي ساعة، وهو ما يطلبه
-    // التذكير فعلاً.
-    notif_water_body_1: 'بقي {left} مل — نحو كوب واحد.', notif_water_body_2: 'بقي {left} مل — نحو كوبين.', notif_water_body_n: 'بقي {left} مل — نحو {cups} أكواب.',
+    notif_supps_body: 'حان موعد الجرعة.',
+    notif_water_title: 'حان وقت شرب الماء',
+    // المتبقّي بالأكواب: صحيح في أيّ ساعة، وهو ما يطلبه التذكير.
+    notif_water_body_1: 'بقي نحو كوب واحد.', notif_water_body_2: 'بقي نحو كوبين.', notif_water_body_n: 'بقي نحو {cups} أكواب.',
     notif_water_body_done: 'تحقّق هدف اليوم.',
-    notif_water_title_plan: 'الماء — {goal} مل اليوم',
-    notif_water_body_plan_1: 'نحو كوب واحد عبر يومك.', notif_water_body_plan_2: 'نحو كوبين عبر يومك.', notif_water_body_plan_n: 'نحو {cups} أكواب عبر يومك.',
-    notif_food_title: '{meal} — بقي {kcal} سعرة',
-    notif_food_body: 'ومتبقٍّ {p} غ بروتين.',
-    notif_food_body_nop: 'تحقّق هدف البروتين.',
-    notif_food_title_plan: '{meal} — {kcal} سعرة',
-    notif_food_body_plan: '{p} غ بروتين هدف اليوم.',
+    // يُكتب قبل يومه: لا رقم لذلك اليوم بعد.
+    notif_water_body_ahead: 'كوب واحد الآن.',
+    notif_food_title: '{meal}',
+    notif_food_body: 'بقي {kcal} سعرة اليوم.',
+    notif_food_body_done: 'بلغتَ هدف السعرات اليوم.',
+    notif_food_body_ahead: 'حان وقت الوجبة.',
     notif_streak_title_n: 'سلسلة {n} أيام على المحك', notif_streak_title_many: 'سلسلة {n} يوماً على المحك',
     notif_streak_body: 'أي نشاط مسجّل قبل منتصف الليل يكفي.',
     notif_missed_title: 'لم تسجّل تمرينًا اليوم',
-    notif_missed_body: 'كان المخطَّط {slot}. لا بأس؛ إن انتهى اليوم بلا جلسة سُجِّل يومًا بلا تمرين.',
+    notif_missed_body: 'المخطَّط: {slot}.',
     notif_summary_title_1: 'تذكير واحد اليوم',
     notif_perm_title: 'نذكّرك بشروطك',
     notif_perm_body: 'ستة تذكيرات فقط، كلها داخل نافذة يومك، وكل واحدة تُطفأ وحدها بأي وقت.',
