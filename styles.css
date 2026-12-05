@@ -2876,8 +2876,9 @@ button.schedule-prev-row { width: 100%; min-height: var(--btn-h-m); font: inheri
    own slide-in. */
 /* v443: THE TOAST SITS ABOVE THE FLOATING REST BAR, AGAIN. This line was once
    re-measured from the screen FLOOR, for the bar that sticks on the guided
-   screen (which has no nav). v431 then gave that screen the two rules below,
-   which left this one to the bar that FLOATS: off the guided run, standing on
+   screen (which has no nav). v431 then gave that screen two rules of its own
+   (gone in v446: a toast there comes from the top), which left this one to
+   the bar that FLOATS: off the guided run, standing on
    the nav + 16px (.rest-timer.floating). Measured from the floor it put every
    toast ON that bar (English, 375px: a toast [49,671,326,712] wholly inside
    the bar [12,660,363,732]). It is the bar's own anchor again, the bar's
@@ -2886,18 +2887,51 @@ button.schedule-prev-row { width: 100%; min-height: var(--btn-h-m); font: inheri
    .rest-timer.floating; scripts/test-toast-place-ui.js holds the two together
    by rectangles. */
 body.rest-active .toast { bottom: calc(var(--nav-h) + var(--safe-b) + 16px + var(--rest-h, 72px) + 12px); }
-/* v431: on the guided screen the floor bar is under it too. 16px clears Undo's
-   downward halo (-14px, below) off the bar's top edge, so it never steals Next. */
-body[data-view="session-run"] .toast { bottom: calc(var(--run-nav-h) + 16px); }
-body.rest-active[data-view="session-run"] .toast { bottom: calc(var(--run-nav-h) + var(--rest-h, 72px) + 24px); }
+/* v446: ON THE GUIDED RUN A TOAST COMES FROM THE TOP (the owner: «لما أكون حاط
+   الوضع الموجه وأنا بتمرن، الإشعارات ما بديها تطلع لي تحت أبدا، خليها تيجي من
+   فوق … نبذة صغيرة من فوق، كأنه إشعار طبيعي»). Until then that screen had two
+   bottom rules of its own (v431): above its floor bar, and above the rest bar
+   that sticks over it — where every tick of a set raised an Undo for ten
+   seconds, on the thumb's side of the screen.
+   .from-top is given by showToast() (js/ui.js) to every toast raised while
+   that screen is up, and to the one raised just after it («session saved»,
+   which is said on the screen the run returns to). It is decided ONCE, as the
+   toast is raised, and kept through its fade: the lane a toast is in never
+   changes mid-life (the fault of the #toast { top } rule removed long ago,
+   further down).
+   · top: the reminder bar's own anchor (.ntf-bar), so the two cannot disagree;
+     when a bar already stands there, showToast() writes the toast's top
+     under it (inline, measured), and a bar that arrives moves it down. It is
+     not moved back up when the bar leaves: a jump under a thumb about to
+     press Undo is worse than a gap above the toast for its last seconds.
+   · bottom: auto !important. Every rule above and below that places a toast
+     sets `bottom`, several of them more specific than this one; a box with
+     both edges set would stretch between them. A toast from the top has no
+     bottom, whatever a bottom rule says: the one place the word is needed.
+   · the hidden state is 20px ABOVE its place, so it comes down into view; the
+     base rule's 20px below would make it rise toward the notch.
+   · its width leaves the run's two header corners in sight (the back arrow,
+     the exercise menu): 68px a side, of the screen or of the 480px app column
+     (.app's max-width, the 344px), whichever is narrower. Measured: one or two
+     lines at 360px and up; four for the longest English Undo at 320px with
+     larger text.
+   scripts/test-toast-place-ui.js holds every clause by rectangles. */
+.toast.from-top {
+  top: calc(var(--safe-t, 0px) + 8px);
+  bottom: auto !important;
+  transform: translateX(-50%) translateY(-20px);
+  max-width: min(90vw, calc(100vw - 136px), 344px);
+}
+.toast.from-top.show { transform: translateX(-50%) translateY(0); }
 /* v443: …BUT NOT UNDER A SHEET. An open sheet covers the floating bar as it
    covers the «+» (v437, below), and it has made room for the toast at the
    toast's plain place, the nav + 16px («the SHEET makes room», further down):
    above the hidden bar the toast would lie on the sheet's Save. A LEAVING
    sheet is not an open one, so a toast raised as its sheet closes is above
-   the bar from its first frame. The guided run is excluded BY NAME: a
-   selector with :has() outranks that screen's two rules, and they must keep
-   it. An engine without :has() drops this rule and keeps the one above. */
+   the bar from its first frame. The guided run is excluded BY NAME, from when
+   it had two bottom rules of its own that this selector outranked; since v446
+   its toasts come from the top (.from-top, above) and no bottom rule reaches
+   them. An engine without :has() drops this rule and keeps the one above. */
 body.rest-active:not([data-view="session-run"]):has(.modal-overlay:not(.is-out), .sheet-overlay.open) .toast { bottom: calc(var(--nav-h) + var(--safe-b) + 16px); }
 /* v444: ON FOOD THE «+» STANDS ABOVE THE FLOATING BAR (its own rule is with
    .food-fab, further down), so there the toast goes one step higher: above
@@ -2944,10 +2978,15 @@ body[data-view="food"]:not(.rest-active):not(:has(.modal-overlay:not(.is-out), .
 }
 .toast-action { position: relative; }
 /* 44px of hit area on a 31.5px control, grown DOWNWARD into the empty gap below
-   the toast. Upward is not available: while a rest timer runs the toast already
-   clears .run-nav by only 7px, and a symmetric halo would start stealing the
-   run's own Next/Prev taps. Measured both ways before choosing. */
+   a toast at the foot: whatever lies under it (the nav, the floating rest bar,
+   Food's «+») is kept clear of the halo by the rules above. It was chosen when
+   the guided run's toast sat 7px over .run-nav and an upward or symmetric halo
+   would have taken that screen's Next/Prev taps; since v446 a toast there
+   comes from the top and its halo grows upward (the rule below). */
 .toast-action::after { content: ''; position: absolute; inset: 0 -8px -14px; }
+/* v446: from the top the empty side is ABOVE the toast (the screen's edge); below
+   it is the run's own header and page. */
+.toast.from-top .toast-action::after { inset: -14px -8px 0; }
 .toast-action:active { transform: scale(var(--press-scale)); opacity: 0.7; }
 
 /* =========================================================================
@@ -3867,7 +3906,8 @@ body[data-view="session-run"] .bottom-nav { display: none; }
    strip of scrolling rows and made it jump at the end of the scroll. And the
    bar paints its own ground, edge to edge, so rows pass BEHIND it.
    --run-nav-h is the bar's whole height: everything that must clear it (the
-   live rest bar, the toast, a focused field) reads this one figure. It lives
+   live rest bar, a focused field; the toast too until v446, when it moved to
+   the top on this screen) reads this one figure. It lives
    on body, like --accent-text, so the tokens it reads resolve where they do.
    The :has() rules degrade on a WebView under 105: the bar still sticks, it
    just follows a short exercise instead of reaching the floor. */
@@ -7103,6 +7143,15 @@ body.rest-active .view[data-view="food"] { padding-bottom: calc(84px + var(--fab
   transition: transform var(--dur, 200ms) var(--ease), opacity var(--dur, 200ms) var(--ease);
 }
 .update-banner.show { transform: translateY(0); opacity: 1; }
+/* v446: ON THE GUIDED RUN A BANNER WAITS (the owner: nothing of the app's at the
+   foot while he trains). There it lay on the floor bar, Prev and Next under it,
+   until it was answered. It is not moved to the top: a banner has no clock and
+   two buttons, is 70–120 px tall, and at the top it would cover the run's back
+   arrow and exercise menu, and the reminder bar whole (z-index 900 over the
+   bar's 60, which is inside .app). An update or an announcement is not about
+   the set in hand: it is on screen, where it always was, the moment the run is
+   left (the node stays, with its .show). */
+body[data-view="session-run"] .update-banner { display: none; }
 .update-banner-main {
   display: flex;
   align-items: center;
@@ -8522,7 +8571,9 @@ body[dir="rtl"] .plan-import-file { padding: 12px 14px 12px 52px; }
    («saved», «deleted») covering the same buttons. */
 /* v433: …and for the dirty-sheet instruction (`.holds-sheet`, js/ui.js), which
    stands until it is answered and must not lie on the sheet's Save meanwhile. */
-body:has(.toast.has-action.show) .modal, body:has(.toast.holds-sheet.show) .modal { padding-bottom: calc(var(--nav-h) + var(--safe-b) + 16px + 76px); }
+/* v446: …only for a toast that IS at the foot. On the guided run it comes from the
+   top (.from-top), over the scrim above the sheet, and the room would be empty. */
+body:has(.toast.has-action.show:not(.from-top)) .modal, body:has(.toast.holds-sheet.show:not(.from-top)) .modal { padding-bottom: calc(var(--nav-h) + var(--safe-b) + 16px + 76px); }
 .cx-stack label.cx-row { flex-direction:row; }
 
 /* One focus ring for the whole app. Six controls declared one and about a

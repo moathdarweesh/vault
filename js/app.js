@@ -12,7 +12,7 @@
 // build. The literal below is the fallback (file://, or a stripped query) and is
 // still bumped by `npm run release` — see CLAUDE.md "CACHE WORKFLOW".
 const VAULT_BUILD = (() => {
-  const FALLBACK = 'v445';
+  const FALLBACK = 'v446';
   try {
     const src = (document.currentScript && document.currentScript.src) || '';
     const m = src.match(/[?&]v=(\d+)/);
@@ -905,6 +905,7 @@ function showNotifBar(p) {
   // with it, so a reminder arriving in its 200ms exit was never seen.
   if (ntfCurrent && !ntfCurrent.spent && ntfCurrent.channel === channel) {
     ntfSetText(ntfCurrent.el, p);
+    try { if (typeof toastUnder === 'function') toastUnder(); } catch (_) {}   // v446: the bar may have grown a line over a toast from the top
     ntfCurrent.onOpen = p.onOpen;
     ntfArmTimer(ntfCurrent);
     return;
@@ -962,6 +963,8 @@ function ntfMount(host, p, kind, channel) {
   el.querySelector('.ntf-title').textContent = p.title;
   if (p.body) el.querySelector('.ntf-body').textContent = p.body;
   host.appendChild(el);
+  // A toast from the top that is already up (v446: the guided run) steps under the bar.
+  try { if (typeof toastUnder === 'function') toastUnder(); } catch (_) {}
 
   const state = { el, channel, onOpen: p.onOpen, spent: false };
   ntfCurrent = state;
@@ -5215,11 +5218,13 @@ function convenienceError(result) {
 // entity instead goes through withUndo(). Contract 48 holds every call to it.
 // Returns whether an Undo was offered, so a caller can still confirm a save
 // that left nothing to undo.
-function offerUndo(message, result) {
+// `opts` reaches showToast (v446): the guided run asks for { top: true } on the one
+// Undo it can raise after the screen has changed under it.
+function offerUndo(message, result, opts) {
   if (result && result.ok === false) { convenienceError(result); return false; }
   const token = result && result.undoToken;
   if (!token) return false;
-  showToast(message, { duration: 10000, actionLabel: t('undo'), onAction: () => applyConvenienceUndo(token) });
+  showToast(message, Object.assign({}, opts, { duration: 10000, actionLabel: t('undo'), onAction: () => applyConvenienceUndo(token) }));
   return true;
 }
 // Run a write that answers with its entity rather than a changeSlice result,
@@ -8448,7 +8453,8 @@ function renderSessionRun(el) {
         if (entry.view === 'session-day' && entry.context) entry.context.sdState = {};
       });
       if (!goBack()) navigate('session-day', { date: runCtx.date });   // session-day reads `date`; `dow` was a key nothing consumed
-      showToast(t('session_saved'));   // after the navigate, which hides any toast it finds
+      // …and from the TOP (v446): it is the guided run's last word, said on the screen the run returns to.
+      showToast(t('session_saved'), { top: true });   // after the navigate, which hides any toast it finds
       try { window.dispatchEvent(new CustomEvent('vault:session-saved')); } catch (_) {}
     });
     return;
@@ -8893,7 +8899,10 @@ function renderSessionRun(el) {
       const commitOnce = () => {
         if (commitQueued) return;
         commitQueued = true;
-        setTimeout(() => { commitQueued = false; offerUndo(t('session_updated'), withUndo(() => commitExercise(ex.id))); }, 0);
+        // { top: true } (v446): this runs one task AFTER the field's blur, and the blur is often the
+        // run being left (Back, a reminder tapped) — by then the screen is the next one, and the run's
+        // own Undo would be raised at its foot.
+        setTimeout(() => { commitQueued = false; offerUndo(t('session_updated'), withUndo(() => commitExercise(ex.id)), { top: true }); }, 0);
       };
       inp.addEventListener('change', commitOnce);
       inp.addEventListener('blur', commitOnce);

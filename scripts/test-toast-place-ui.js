@@ -37,7 +37,19 @@
 //   · NOT under a sheet: the bar is under the sheet as the «+» is, so the toast
 //     is back where the sheet made room for it, and above the bar again from
 //     the first frame of the sheet's leaving;
-//   · NOT on the guided run, which keeps its own two rules, sheet or no sheet.
+//   · NOT on the guided run, which had two rules of its own until v446.
+//
+// SINCE v446 ON THE GUIDED RUN A TOAST COMES FROM THE TOP. The owner: «لما أكون
+// حاط الوضع الموجه وأنا بتمرن، الإشعارات ما بديها تطلع لي تحت أبدا، خليها تيجي من
+// فوق … نبذة صغيرة من فوق، كأنه إشعار طبيعي». There, and for the run's last word
+// on the screen it returns to («session saved»): the toast's top edge on the
+// reminder bar's own anchor, in the upper half, on neither the floor bar nor the
+// rest bar, the back arrow in sight beside it, Undo's tap area grown toward the
+// screen's edge, no room kept at a sheet's foot; under a reminder bar or a banner
+// that already stands in that lane, and under a bar that arrives later; and the
+// next toast off the run is back at the foot. A banner (update, announcement)
+// waits there: not on screen while the run is up, at its own place the moment
+// the run is left.
 //
 // SINCE v444 THE «+» IS NOT LEFT UNDER THAT BAR. The floating bar stood on the
 // button's own anchor and covered it whole (English at 375 px: the «+»
@@ -56,8 +68,9 @@
 //
 // Each check was seen failing on an in-memory plant of styles.css (the file on
 // disk never written): the «+» cases on v436 as shipped, the rest-bar cases on
-// the release before v443; they are named in docs/RELEASE-NOTES.md under v437
-// and v443.
+// the release before v443, the guided run's on v445 as shipped and on each piece
+// of v446 taken out; they are named in docs/RELEASE-NOTES.md under v437, v443
+// and v446.
 'use strict';
 
 const assert = require('node:assert/strict');
@@ -107,6 +120,10 @@ const INSTALL = () => {
       restH: parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--rest-h')) || null,
       modal: box(document.querySelector('#modal-root .modal-overlay:not(.is-out) .modal')),
       extra: extraSel ? box(document.querySelector(extraSel)) : null,
+      // The guided run's top (v446): its back arrow, and what else may stand in the top lane.
+      back: box(document.querySelector('.view.active .back-btn')),
+      menu: box(document.querySelector('.view.active .run-ex-menu')),
+      banner: box(document.querySelector('.update-banner.show')),
       view: document.body.dataset.view,
     };
   };
@@ -146,11 +163,14 @@ async function openPage(browser, origin, { lang, theme }) {
 // ordinary text size, the phone-sized viewport.
 const settle = async (kit) => {
   await kit.ev(() => {
+    if (window.__qaBarReal) window.showNotifBar = window.__qaBarReal;   // first: nothing below may strand a silenced reminder bar
     try { closeModal(); } catch (_) {}
     const root = document.getElementById('modal-root'); if (root) root.innerHTML = '';
     document.querySelectorAll('.sheet-overlay').forEach((s) => { if (typeof s.__close === 'function') s.__close(); else s.remove(); });
     hideToast();
     try { clearRestTimer(); } catch (_) {}
+    try { ntfQueue.length = 0; } catch (_) {}
+    document.querySelectorAll('.ntf-bar, #announcement-banner').forEach((b) => b.remove());
     for (const d of Object.keys(STATE.foodLogs)) DB.foodLogs.listForDate(d).slice().forEach((r) => DB.foodLogs.remove(d, r.id));
     DB.foods.list().forEach((f) => DB.foods.remove(f.id));
     DB.undo.clear();
@@ -217,6 +237,42 @@ const sheetStill = async (kit, sel) => {
     return same;
   }, sel, { timeout: 5000, polling: 60 });
 };
+
+// ── the top lane (v446) ─────────────────────────────────────────────────────
+// THE HOUR THE SUITE RUNS MUST NOT MATTER. The in-app catch-up raises a reminder bar for whatever a fresh
+// install has due at that hour, and a bar in the top lane moves a toast under it (that is the rule, and it
+// has its own case). So a top-lane case silences the app's own bars, and raises the ones it means to.
+const quiet = (kit) => kit.ev(() => {
+  window.__qaBarReal = window.__qaBarReal || window.showNotifBar;
+  window.showNotifBar = () => {};
+  ntfQueue.length = 0;
+  document.querySelectorAll('.ntf-bar').forEach((b) => b.remove());
+});
+const raiseBar = (kit, channel) => kit.ev((channel) => window.__qaBarReal({ channel, title: 'QA reminder', body: 'QA body' }), channel);
+// A box of the top lane AT REST: the same rectangle on two polls (a frame near the end of its slide is not its place).
+const atRest = async (kit, sel) => (await kit.page.waitForFunction((sel) => {
+  const b = document.querySelector(sel);
+  if (!b) { window.__qaRest = ''; return false; }
+  const r = b.getBoundingClientRect();
+  const box = [r.left, r.top, r.right, r.bottom].map((n) => Math.round(n * 10) / 10), k = sel + JSON.stringify(box);
+  const same = window.__qaRest === k;
+  window.__qaRest = k;
+  return same ? box : false;
+}, sel, { timeout: 5000, polling: 80 })).jsonValue();
+const run = async (kit) => {
+  const { id, today } = await kit.ev(() => ({ id: DB.exercises.list()[0].id, today: todayISO() }));
+  await go(kit, 'session-run', { date: today, runOnly: [id] });
+  await quiet(kit);
+  return { id, today };
+};
+// The reminder bar's own anchor: the safe inset (0 in this page) + 8 px.
+const TOP = 8;
+function atTop(g, what) {
+  assert.ok(/\bfrom-top\b/.test(g.cls), `${what}: the toast is in the top lane (${g.cls})`);
+  assert.equal(g.toast[1], TOP, `${what}: its top edge is ${g.toast[1]} px from the top of the screen (the reminder bar's own ${TOP})`);
+  assert.ok(g.toast[3] < g.vh / 2, `${what}: it ends in the upper half ${fmt(g.toast)} of a ${g.vh} px screen`);
+  assert.ok(g.toast[0] >= 0 && g.toast[2] <= g.vw + 0.5, `${what}: the toast ${fmt(g.toast)} is on the screen (${g.vw} px wide)`);
+}
 
 // ── the measures ────────────────────────────────────────────────────────────
 const hits = (a, b) => !!a && !!b && a[0] < b[2] - 0.5 && b[0] < a[2] - 0.5 && a[1] < b[3] - 0.5 && b[1] < a[3] - 0.5;
@@ -508,26 +564,153 @@ const CASES = [
     assert.ok(g.rest, 'setup: the rest still floats under the add sheet');
     oldPlace(g, 'a toast over the add sheet, a rest floating');
   }],
-  ['the guided run with a rest running keeps the toast where it was', async (kit) => {
-    // No nav there, and two rules of its own (v431): above its floor bar, and above the rest bar that
-    // sticks over it. Neither rule of the FLOATING bar may reach this screen, sheet or no sheet.
-    const { id, today } = await kit.ev(() => ({ id: DB.exercises.list()[0].id, today: todayISO() }));
-    await go(kit, 'session-run', { date: today, runOnly: [id] });
+  ['on the guided run a toast comes from the top, never the foot: a rest running, an Undo, a sheet open', async (kit) => {
+    // A toast at the foot first, so the run's first toast has a lane to CHANGE.
+    await kit.ev(() => { showToast('qa', { duration: 60 }); });
+    await kit.page.waitForFunction(() => !document.getElementById('toast').classList.contains('show') && getComputedStyle(document.getElementById('toast')).opacity === '0', null, { timeout: 4000 });
+    await run(kit);
     await kit.ev(() => startRestTimer(90, 0, null, null));
-    await plain(kit, 'fl_recent_logged', kit.name);
+    // Raised, and read in the same task: where the slide STARTS. The lane is switched with the transition off, so
+    // it starts from the top lane's own hidden place, above; left on, the switch itself would start the slide from below.
+    const start = await kit.ev(({ name }) => {
+      const el = document.getElementById('toast'), was = el.className;
+      showToast(t('fl_recent_logged').replace('{name}', name), { duration: 8000 });
+      return { was, y: new DOMMatrix(getComputedStyle(el).transform).m42 };
+    }, { name: kit.name });
+    assert.ok(!/\bfrom-top\b/.test(start.was), `setup: the toast was in the foot lane before the run's first one («${start.was}»)`);
+    assert.ok(start.y < 0, `the run's first toast starts its slide from ABOVE its place (translateY ${start.y}), not from the foot lane's hidden place below`);
     let g = await still(kit);
-    assert.ok(g.view === 'session-run' && g.runBar && g.runNav && !g.rest && g.restH, 'setup: the guided run, its own rest bar live and not floating');
-    // Measured against the floor bar and the rest bar's own height: the toast's bottom edge is that height + 24 px above the floor bar.
-    const over = (x) => Math.round((x.runNav[1] - x.toast[3] - x.restH) * 10) / 10;
-    assert.equal(over(g), 24, `the toast's bottom edge is the rest bar's height + ${over(g)} px above the floor bar (it was + 24, and is still)`);
-    assert.ok(!hits(g.toast, g.runNav), `the toast ${fmt(g.toast)} lies on the floor bar ${fmt(g.runNav)}`);
+    assert.ok(g.view === 'session-run' && g.runBar && g.runNav && !g.rest, 'setup: the guided run, its own rest bar live and not floating');
+    atTop(g, 'a plain toast, a rest running');
+    assert.ok(!hits(g.toast, g.runNav) && !hits(g.toast, g.runBar) && g.toast[3] <= g.runBar[1] - 8, `it lies on neither the floor bar ${fmt(g.runNav)} nor the rest bar ${fmt(g.runBar)}: ${fmt(g.toast)}`);
+    assert.ok(g.back && g.menu && !hits(g.toast, g.back) && !hits(g.toast, g.menu), `the run's two header corners (back ${fmt(g.back)}, the exercise menu ${fmt(g.menu)}) stay in sight beside the widest toast ${fmt(g.toast)}`);
+    // It comes DOWN into view: a hidden toast waits above its place, in its lane (the foot's waits below).
+    const hidden = await kit.ev(async () => {
+      hideToast();
+      await new Promise((r) => setTimeout(r, 450));
+      const el = document.getElementById('toast');
+      return { y: new DOMMatrix(getComputedStyle(el).transform).m42, cls: el.className };
+    });
+    assert.ok(hidden.y < 0 && /\bfrom-top\b/.test(hidden.cls), `a leaving toast keeps its lane and waits above its place (translateY ${hidden.y}, «${hidden.cls}»)`);
+    // The app's own Undo: its tap area grows toward the screen's edge, not down onto the page.
+    await undo(kit);
+    g = await still(kit);
+    atTop(g, 'an Undo');
+    assert.ok(!hits(g.toast, g.back) && !hits(g.toast, g.menu), `both header corners stay in sight beside an Undo ${fmt(g.toast)}`);
+    assert.ok(g.halo && g.act && g.halo[1] < g.act[1] - 8 && Math.abs(g.halo[3] - g.act[3]) < 0.6, `Undo's tap area ${fmt(g.halo)} grows ABOVE its button ${fmt(g.act)}, and not below it`);
+    // A sheet over the run: the toast is over the scrim, and the sheet keeps no room at its foot for it.
     await kit.ev(() => { hideToast(); openPlateCalc(60, 'kg', () => {}); });
     await kit.page.waitForSelector(LIVE + ' .modal', { timeout: 4000 });
     await sheetStill(kit, LIVE + ' .modal');
+    const pad = () => kit.ev((sel) => getComputedStyle(document.querySelector(sel)).paddingBottom, LIVE + ' .modal');
+    const bare = await pad();
+    await standingUndo(kit);
+    g = await still(kit);
+    assert.ok(g.modal && g.view === 'session-run', 'setup: a sheet is open over the guided run');
+    atTop(g, 'an Undo over a sheet');
+    assert.ok(g.toast[3] <= g.modal[1], `…over the scrim ${fmt(g.toast)}, above the sheet ${fmt(g.modal)}`);
+    assert.equal(await pad(), bare, `the sheet keeps no room at its foot for a toast that is not there (${bare} with no toast)`);
+    // The narrowest screen with larger text: the run's own longest Undo, both corners still in sight. Its height was
+    // measured in the app's faces (English: four lines, 106 px; Arabic: two, 64 px): the pill grows, it does not spread.
+    await kit.ev(() => { closeModal(); hideToast(); try { clearRestTimer(); } catch (_) {} });
+    await small(kit);
+    await kit.ev(() => showToast(t('run_carry_updated'), { duration: 8000, actionLabel: t('undo'), onAction: () => {} }));
+    g = await still(kit);
+    atTop(g, 'the longest Undo at 320 px with larger text');
+    assert.ok(g.back && g.menu && !hits(g.toast, g.back) && !hits(g.toast, g.menu), `at 320 px with larger text both header corners (${fmt(g.back)}, ${fmt(g.menu)}) stay in sight beside the longest Undo ${fmt(g.toast)}`);
+    assert.ok(g.toast[3] - g.toast[1] <= 110, `…and the pill is ${Math.round(g.toast[3] - g.toast[1])} px tall (measured: 106 at most)`);
+  }],
+  ['the top lane is shared: a toast stands under a reminder bar that is there, and steps under one that arrives', async (kit) => {
+    await run(kit);
+    const under = (g, bar) => Math.round((g.toast[1] - bar[3]) * 10) / 10;
+    await raiseBar(kit, 'water');
+    let bar = await atRest(kit, '.ntf-bar');
+    assert.equal(bar[1], TOP, `setup: the reminder bar rests on its anchor (${bar[1]})`);
+    await plain(kit, 'fl_recent_logged', kit.name);
+    let g = await still(kit);
+    assert.ok(/\bfrom-top\b/.test(g.cls) && !hits(g.toast, bar), `a toast raised under a standing bar ${fmt(bar)} does not lie on it: ${fmt(g.toast)}`);
+    assert.equal(under(g, bar), 8, `…it stands ${under(g, bar)} px under the bar`);
+    // The other order: the toast is up, alone, and a reminder arrives over it.
+    await kit.ev(() => { hideToast(); ntfQueue.length = 0; document.querySelectorAll('.ntf-bar').forEach((b) => b.remove()); });
     await plain(kit, 'fl_recent_logged', kit.name);
     g = await still(kit);
-    assert.ok(g.modal && g.runNav && g.restH, 'setup: a sheet is open over the guided run, the rest still running');
-    assert.equal(over(g), 24, `under a sheet too: the rest bar's height + ${over(g)} px above the floor bar (it was + 24, and is still)`);
+    atTop(g, 'alone again');
+    await raiseBar(kit, 'supps');
+    bar = await atRest(kit, '.ntf-bar');
+    g = await still(kit);
+    assert.ok(!hits(g.toast, bar), `a bar ${fmt(bar)} arriving over a standing toast does not land on it: ${fmt(g.toast)}`);
+    assert.equal(under(g, bar), 8, `…the toast has stepped ${under(g, bar)} px under the bar`);
+    // That toast carries a top written for it. The next one, at the foot of another screen, must not: with a top and
+    // a bottom both set it would stretch between them, and oldPlace alone (its bottom edge) would not see it.
+    await kit.ev(() => { hideToast(); ntfQueue.length = 0; document.querySelectorAll('.ntf-bar').forEach((b) => b.remove()); navStack = [{ view: 'home', context: {} }]; navigate('home', {}, { fromPop: true }); });
+    await plain(kit, 'fl_recent_logged', kit.name);
+    g = await still(kit);
+    assert.ok(!/\bfrom-top\b/.test(g.cls) && g.toast[1] > g.vh / 2 && g.toast[3] - g.toast[1] < 120, `off the run the next toast is whole and at the foot ${fmt(g.toast)}, not stretched from the top («${g.cls}»)`);
+    oldPlace(g, 'the next toast off the run, after one that stood under a bar');
+  }],
+  ['the run\'s last word comes from the top on the screen it returns to, and the next toast there is back at the foot', async (kit) => {
+    const { id, today } = await run(kit);
+    try {
+      const row = '.view.active .run-set-row[data-set="0"]';
+      await kit.page.locator(row + ' [data-field="weight"]').fill('60');
+      await kit.page.locator(row + ' [data-field="reps"]').fill('8');
+      await kit.page.locator(row + ' [data-done]').click();
+      await kit.ev(() => { try { clearRestTimer(); } catch (_) {} });
+      // One exercise: its Next is «finish», which opens the summary; Save there ends the run.
+      await kit.page.locator('.view.active .run-nav [data-next]').click();
+      await kit.page.locator('.view.active [data-run-save]').click({ timeout: 4000 });
+      let g = await still(kit);
+      const saved = await kit.ev(() => t('session_saved'));
+      assert.ok(g.view !== 'session-run' && g.text === saved, `setup: the run has ended (${g.view}) and says «${saved}»: «${g.text}»`);
+      atTop(g, '«session saved», on the screen the run returns to');
+      await plain(kit, 'fl_recent_logged', kit.name);
+      g = await still(kit);
+      assert.ok(!/\bfrom-top\b/.test(g.cls), `the next toast off the run is not in the top lane (${g.cls})`);
+      oldPlace(g, 'the next toast off the run');
+      // The run's OTHER late word. A typed field saves itself one task after its blur, and the blur is often the run
+      // being left: Back with a figure typed and not ticked. Driven from the page, as Android delivers it (a mouse
+      // click would blur the field a task before the navigation, and never show the defect).
+      await run(kit);
+      const typed = await kit.ev(async () => {
+        const f = document.querySelector('.view.active .run-set-row[data-set="0"] [data-field="weight"]');
+        f.focus(); f.value = '62.5'; f.dispatchEvent(new Event('input', { bubbles: true }));
+        navStack = [{ view: 'home', context: {} }, { view: 'session-run', context: {} }];
+        goBack();
+        await new Promise((r) => setTimeout(r, 60));
+        const el = document.getElementById('toast');
+        return { view: document.body.dataset.view, cls: el.className, text: (el.querySelector('.toast-msg') || el).textContent.trim(), want: t('session_updated') };
+      });
+      assert.ok(typed.view !== 'session-run' && /\bshow\b/.test(typed.cls) && /\bhas-action\b/.test(typed.cls) && typed.text === typed.want, `setup: the run was left with a typed field, and its Undo was raised on ${typed.view}: «${typed.text}» («${typed.cls}»)`);
+      g = await still(kit);
+      atTop(g, 'the Undo of a field typed as the run was left');
+    } finally {
+      await kit.ev(({ id, today }) => DB.sessions.listByExercise(id).filter((x) => x.date === today).forEach((x) => DB.sessions.remove(x.id)), { id, today });
+    }
+  }],
+  ['on the guided run a banner waits: not on screen while the run is up, at its own place the moment it is left', async (kit) => {
+    // An update or an announcement is not about the set in hand. At the foot it lay on the floor bar until it was
+    // answered; at the top it would cover the run's two header corners and the reminder bar whole.
+    try {
+      await kit.ev(() => {
+        try { localStorage.removeItem(VAULT_KEYS.announcement); } catch (_) {}
+        showAnnouncementBanner({ announcement_active: true, announcement_en: 'QA announcement', announcement_ar: 'إعلان للتجربة', updated_at: 'qa-toast-place' });
+      });
+      const nav = () => kit.ev(() => { const r = document.getElementById('bottom-nav').getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; });
+      const home = await atRest(kit, '#announcement-banner.show');
+      assert.ok(home[3] - home[1] > 20 && home[1] > 812 / 2 && home[3] <= (await nav())[1], `setup: on Home the banner is at the foot ${fmt(home)}, above the nav`);
+      await run(kit);
+      const onRun = await kit.ev(() => { const b = document.getElementById('announcement-banner'), r = b.getBoundingClientRect(); return { there: !!b, shown: b.classList.contains('show'), w: r.width, h: r.height, seen: getComputedStyle(b).display !== 'none' }; });
+      assert.ok(onRun.there && onRun.shown, 'the banner is still in the page, and still wants to be shown');
+      assert.ok(!onRun.seen && onRun.w === 0 && onRun.h === 0, `on the guided run it takes no room and paints nothing (${JSON.stringify(onRun)})`);
+      // …and a toast there is alone at the top: no banner to stand under.
+      await plain(kit, 'fl_recent_logged', kit.name);
+      atTop(await still(kit), 'a toast on the run, a banner waiting');
+      await kit.ev(() => { hideToast(); navStack = [{ view: 'home', context: {} }]; navigate('home', {}, { fromPop: true }); });
+      const back = await atRest(kit, '#announcement-banner.show');
+      assert.deepEqual(back, home, `the moment the run is left the banner is at its own place again ${fmt(back)} (it was ${fmt(home)})`);
+    } finally {
+      await kit.ev(() => { document.querySelectorAll('#announcement-banner').forEach((b) => b.remove()); try { localStorage.removeItem(VAULT_KEYS.announcement); } catch (_) {} });
+    }
   }],
   ['at 320 px with larger text a wrapped toast sits above the «+»', async (kit) => {
     await small(kit);
@@ -572,7 +755,7 @@ async function main() {
     }
   } finally { await browser.close(); await srv.close(); }
   if (failures.length) { console.error(`FAIL  toast place UI: ${failures.length} failure(s)`); failures.forEach((f) => console.error('  - ' + f)); process.exitCode = 1; return; }
-  console.log(`PASS  toast place UI (${passed} cases, AR/dark + EN/light, 375px and 320px with larger text, ${Math.round((Date.now() - t0) / 1000)} s): on Food a toast sits above the «+» and never on it — plain, long, an error, an Undo with its tap halo, wrapped at 320 px — from its first frame when a sheet closes under it, and a standing one follows a sheet down and up again; the end of the Food page keeps its last box clear of it; Home, the food log and the suggestions page keep the old place; over a sheet or the add sheet the toast stays where the sheet made room for it, off its Save; with a rest floating it sits above the rest bar and never on it — Food, Home, Program, the day page — and on Food the «+» stands above that bar, takes a tap there, has the toast above it and the page's last box clear of both, and is back on its place when the rest ends; back where the sheet made room under a sheet, above the bar again from the first frame of its leaving; the guided run keeps its own place, sheet or no sheet`);
+  console.log(`PASS  toast place UI (${passed} cases, AR/dark + EN/light, 375px and 320px with larger text, ${Math.round((Date.now() - t0) / 1000)} s): on Food a toast sits above the «+» and never on it — plain, long, an error, an Undo with its tap halo, wrapped at 320 px — from its first frame when a sheet closes under it, and a standing one follows a sheet down and up again; the end of the Food page keeps its last box clear of it; Home, the food log and the suggestions page keep the old place; over a sheet or the add sheet the toast stays where the sheet made room for it, off its Save; with a rest floating it sits above the rest bar and never on it — Food, Home, Program, the day page — and on Food the «+» stands above that bar, takes a tap there, has the toast above it and the page's last box clear of both, and is back on its place when the rest ends; back where the sheet made room under a sheet, above the bar again from the first frame of its leaving; on the guided run a toast comes from the top and never the foot — a rest running, an Undo with its tap area grown upward, over a sheet that keeps no room for it — under a reminder bar that stands there or arrives, a banner waiting until the run is left, and the run's «session saved» and the Undo of a field typed as it was left from the top on the screen it returns to, the next toast there back at the foot`);
 }
 
 if (require.main === module) main().catch((e) => { console.error(e); process.exitCode = 1; });

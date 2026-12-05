@@ -507,8 +507,9 @@ const CASES = [
       assert.ok(stuck <= a.top - 8, `a live rest stops above the bar, not on it (${stuck} against ${a.top})`);
       await kit.ev(() => { hideToast(); showToast('qa'); });
       await kit.page.waitForTimeout(350);
-      const clear = await kit.ev(() => { const x = document.querySelector('.toast.show').getBoundingClientRect(), r = document.querySelector('.view.active .rest-timer').getBoundingClientRect(); return [Math.round(x.bottom), Math.round(r.top)]; });
-      assert.ok(clear[0] <= clear[1], `a toast clears the rest bar on the floor bar (${clear[0]} against ${clear[1]})`);
+      // v446: on the run a toast comes from the top. It used to sit between the rest bar and the page (clear[0] <= clear[1]).
+      const clear = await kit.ev(() => { const x = document.querySelector('.toast.show').getBoundingClientRect(), r = document.querySelector('.view.active .rest-timer').getBoundingClientRect(); return [Math.round(x.bottom), Math.round(r.top), Math.round(window.innerHeight / 2)]; });
+      assert.ok(clear[0] < clear[2] && clear[0] <= clear[1], `a toast on the run is in the upper half of the screen, clear of the rest bar and the floor bar (it ends at ${clear[0]}; the rest bar starts at ${clear[1]}, the half is ${clear[2]})`);
       await kit.ev(() => hideToast());
       await scrollTo('end');
       assert.equal(await rest(), stuck, 'and rests in the same place at the end of the scroll');

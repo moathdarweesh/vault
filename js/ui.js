@@ -395,9 +395,49 @@ function hideToast() {
 // `.show` half is not optional: hideToast() leaves the button in the DOM, and a
 // hidden toast is opacity:0 rather than display:none, so without the gate it stays
 // hit-testable. It also pauses its auto-hide while hovered/focused (WCAG 2.2.1).
+// WHICH EDGE A TOAST COMES FROM (v446). On the guided run every toast comes from
+// the TOP, by the owner's word («الإشعارات ما بديها تطلع لي تحت أبدا … نبذة صغيرة
+// من فوق»), and so does the one a caller raises just after leaving it (opts.top:
+// «session saved» is said on the screen the run returns to). The lane is decided
+// here, ONCE, and kept through the fade: hideToast() does not take the class
+// off, or a leaving toast would jump the height of the screen as it faded.
+// The switch is made with the transition off, so the toast starts from its own
+// lane's hidden place: above the screen's edge for the top, below for the foot.
+function toastLane(tEl, top) {
+  if (tEl.classList.contains('from-top') !== top) {
+    tEl.style.transition = 'none';
+    tEl.classList.toggle('from-top', top);
+    void tEl.offsetWidth;
+    tEl.style.transition = '';
+  }
+  toastUnder(tEl);
+}
+// The top lane is shared with the reminder bar (.ntf-bar). A toast from the top
+// is placed UNDER a bar that stands there, measured at rest (the bar is mid-slide
+// when this runs: its transform is not its place). app.js calls it again when a
+// bar arrives over a toast that is already up, or grows a line. It only ever
+// moves a STANDING toast down: when the bar leaves, the toast keeps its place.
+function toastUnder(tEl) {
+  tEl = tEl || $('#toast');
+  if (!tEl) return;
+  let under = 0;
+  if (tEl.classList.contains('from-top')) {
+    document.querySelectorAll('.ntf-bar').forEach((el) => {
+      if (el.classList.contains('is-outx') || el.classList.contains('is-outy')) return;   // on its way out: the lane is free
+      const cs = getComputedStyle(el);
+      const top = parseFloat(cs.top);
+      if (cs.position !== 'fixed' || !(top < window.innerHeight / 2)) return;
+      under = Math.max(under, top + el.getBoundingClientRect().height);   // its true height: offsetHeight is rounded, and a slide moves the box, not its size
+    });
+  }
+  const top = under ? (Math.round((under + 8) * 10) / 10) + 'px' : '';
+  // A toast being RAISED takes its place, bar or no bar; one already up is only ever moved down.
+  if (top || !tEl.classList.contains('show')) tEl.style.top = top;
+}
 function showToast(msg, opts) {
   const tEl = $('#toast');
   hideToast();   // clean any prior (action) toast + listeners first
+  toastLane(tEl, !!(opts && opts.top) || document.body.dataset.view === 'session-run');
   if (opts && opts.actionLabel && typeof opts.onAction === 'function') {
     tEl.classList.add('has-action');
     tEl.innerHTML = `<span class="toast-msg"></span><button type="button" class="toast-action"></button>`;

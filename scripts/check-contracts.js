@@ -2785,7 +2785,8 @@ const cssOwner = (i) => CSS_BLOCKS.reduce((best, b) => (b.open < i && b.close > 
   if (!/function requestClose\(\) \{/.test(ui) || !/showToast\(t\('sheet_dirty_close'\), \{ sticky: true \}\);/.test(ui)) problems.push('js/ui.js: requestClose() or its instruction toast (sheet_dirty_close, sticky: no clock on the answer) is gone');
   if (!/function closeModal\(\) \{\s*dirtyUnsay\(\);/.test(ui)) problems.push('js/ui.js: closeModal() no longer withdraws the dirty-sheet instruction (a sticky toast would be stranded)');
   if (!/if \(e\.repeat && \(e\.key === 'Escape' \|\| /.test(ui)) problems.push('js/ui.js: a held Escape / Enter is read as a second press again (the e.repeat guard in the sheet trap)');
-  if (!/body:has\(\.toast\.holds-sheet\.show\) \.modal \{ padding-bottom:/.test(read('styles.css'))) problems.push('styles.css: the sheet no longer makes room for the dirty-sheet instruction (.toast.holds-sheet)');
+  // (v446: only for a toast that is at the foot — on the guided run it comes from the top, contract 84.)
+  if (!/body:has\(\.toast\.holds-sheet\.show:not\(\.from-top\)\) \.modal \{ padding-bottom:/.test(read('styles.css'))) problems.push('styles.css: the sheet no longer makes room for the dirty-sheet instruction (.toast.holds-sheet)');
   if (!/try \{ dirty = !!\(overlay && typeof overlay\.__dirty === 'function' && overlay\.__dirty\(\)\); \} catch \(_\) \{\}/.test(ui)) problems.push('js/ui.js: dirtyRefusal no longer fails open (a guard that throws must read as clean)');
   // The four sheets that hold typing say so.
   const guards = (s) => (s.match(/\bguardDirty:/g) || []).length;
@@ -3135,6 +3136,63 @@ const cssOwner = (i) => CSS_BLOCKS.reduce((best, b) => (b.open < i && b.close > 
     if (/[*]\s*1\.\d|\?\s*1\s*:\s*1\.\d/.test(t)) problems.push(`scripts/${f} multiplies by a typed 1.x — the allowance is window.__fpGap(el), measured, never typed`);
   }
   contract(`the suites measure the app in the app's own faces: ${BRAND_FACES.length} files in ${FACE_DIR} that are whole and are the faces and weights they are registered as, the app asking for the same ${families.size} families and no third (stylesheet, scripts, font link), fence() drawing them for every caller but the boot timer, ${pagesSeen} test pages each asking for them (test-startup.js and test-brand-icon.js excepted, by name), no typed widening factor`, problems);
+}
+
+// ---------------------------------------------------------------- 84. on the guided run nothing of the app's is raised at the foot
+// v446. The owner: «لما أكون حاط الوضع الموجه وأنا بتمرن، الإشعارات ما بديها تطلع لي
+// تحت أبدا، خليها تيجي من فوق … نبذة صغيرة من فوق، كأنه إشعار طبيعي». A toast raised
+// on that screen, the one raised just after it («session saved») and a banner
+// come from the top. scripts/test-toast-place-ui.js measures the places; what it
+// cannot see is the wiring that can be undone in one line and still look right
+// on the day it is undone: a bottom rule for that screen written back (it would
+// stretch a toast between two edges, or win by specificity while a rest runs),
+// the lane taken off a leaving toast (it would jump the screen as it fades), the
+// run's last word raised without its lane, the two anchors drifting apart, a
+// sheet keeping room at its foot for a toast that is at the top.
+{
+  const problems = [];
+  const code = (t) => t.replace(/(^|[ \t])\/\*[\s\S]*?\*\//gm, '$1').replace(/(^|[ \t])\/\/.*$/gm, '$1');
+  const cssCode = CSS_CLEAN, ui = code(src['js/ui.js']), app = code(src['js/app.js']);
+  // (a) the lane: its anchor is the reminder bar's own, it has no bottom, and it enters from above.
+  const lane = (cssCode.match(/^\.toast\.from-top \{[^}]*\}/m) || [''])[0];
+  const bar = (cssCode.match(/^\.ntf-bar \{[^}]*\}/m) || [''])[0];
+  const anchor = (rule) => (rule.match(/\btop:\s*([^;]+);/) || [])[1];
+  if (!lane) problems.push('styles.css: no «.toast.from-top {» rule at column 0');
+  else {
+    if (!anchor(lane) || anchor(lane) !== anchor(bar)) problems.push(`styles.css: .toast.from-top rests at «${anchor(lane)}», the reminder bar at «${anchor(bar)}» — one anchor, written twice, must agree`);
+    if (!/bottom:\s*auto\s*!important;/.test(lane)) problems.push('styles.css: .toast.from-top no longer declares «bottom: auto !important» — every other toast rule sets bottom, some more specific: the toast would stretch between two edges');
+    if (!/transform:\s*translateX\(-50%\) translateY\(-\d+px\);/.test(lane)) problems.push('styles.css: .toast.from-top no longer waits ABOVE its place (translateY(-…)) — it would rise toward the notch instead of coming down');
+  }
+  if (!/^\.toast\.from-top\.show \{[^}]*translateY\(0\)/m.test(cssCode)) problems.push('styles.css: no «.toast.from-top.show» rule bringing the toast to its place');
+  // (b) no bottom rule of that screen's own is back.
+  // Rule by rule (a selector list may run over several lines, a rule may sit inside @media): any selector of the
+  // list that names that screen positively and ends on the toast, with a declaration that sets the bottom edge.
+  for (const m of cssCode.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (!/(?:^|[;{\s])(?:bottom|inset|inset-block|inset-block-end)\s*:/.test(m[2])) continue;
+    for (const sel of m[1].split(',')) {
+      const s1 = sel.replace(/:not\(\[data-view=["']?session-run["']?\]\)/g, '');   // «not on that screen» is not «on that screen»
+      if (/\[data-view=["']?session-run["']?\]/.test(s1) && /(?:\.toast|#toast)(?![\w-])[^\s>+~]*\s*$/.test(s1.trim())) problems.push(`styles.css: «${sel.trim().replace(/\s+/g, ' ')}» places a toast by its bottom edge on the guided run — there a toast comes from the top (.toast.from-top)`);
+    }
+  }
+  // (c) showToast decides the lane, once; hideToast leaves it; the top lane is measured.
+  if (!/toastLane\(tEl, !!\(opts && opts\.top\) \|\| document\.body\.dataset\.view === 'session-run'\);/.test(ui)) problems.push("js/ui.js: showToast() no longer gives the top lane to a toast raised on the guided run (or asked for with opts.top)");
+  const hide = topFn('js/ui.js', 'hideToast');
+  if (!hide) problems.push('js/ui.js has no top-level hideToast()');
+  else if (/from-top/.test(code(hide))) problems.push('js/ui.js: hideToast() touches the lane — a leaving toast would jump the height of the screen as it fades');
+  if (!/function toastUnder\(tEl\) \{/.test(ui) || !/querySelectorAll\('\.ntf-bar'\)/.test(ui)) problems.push('js/ui.js: toastUnder() no longer measures the reminder bar in the top lane');
+  if (!/if \(top \|\| !tEl\.classList\.contains\('show'\)\) tEl\.style\.top = top;/.test(ui)) problems.push('js/ui.js: toastUnder() no longer clears a stale top as a toast is raised (a toast at the foot would stretch from the top), or moves a standing toast up under a thumb');
+  // (d) the run's last word asks for its lane; a bar that arrives moves a standing toast under it.
+  if (!/showToast\(t\('session_saved'\), \{ top: true \}\);/.test(app)) problems.push("js/app.js: the guided run's «session saved» is no longer raised with { top: true } — it is said on the screen the run returns to, at the foot");
+  if (!/offerUndo\(t\('session_updated'\), withUndo\(\(\) => commitExercise\(ex\.id\)\), \{ top: true \}\);/.test(app) || !/function offerUndo\(message, result, opts\) \{/.test(app)) problems.push("js/app.js: the Undo of a field typed as the guided run is left is no longer raised with { top: true } (it is raised one task after the blur, on the next screen)");
+  const mount = topFn('js/app.js', 'ntfMount');
+  if (!mount || !/toastUnder\(\)/.test(code(mount))) problems.push('js/app.js: ntfMount() no longer calls toastUnder() — a reminder arriving over a toast from the top would land on it');
+  // (e) a sheet keeps room at its foot only for a toast that is there.
+  if (!/body:has\(\.toast\.has-action\.show:not\(\.from-top\)\) \.modal, body:has\(\.toast\.holds-sheet\.show:not\(\.from-top\)\) \.modal \{ padding-bottom:/.test(cssCode)) problems.push('styles.css: a sheet keeps room at its foot for a toast that is at the top (the two :has() selectors lost :not(.from-top))');
+  // (f) a banner waits for the run to end: it is not at the foot there, and not moved to the top either.
+  const banner = (cssCode.match(/^body\[data-view="session-run"\] \.update-banner \{[^}]*\}/m) || [''])[0];
+  if (!/display:\s*none;/.test(banner)) problems.push('styles.css: on the guided run .update-banner is no longer held back (display: none) — at the foot it lies on Prev and Next until it is answered');
+  if (/\btop\s*:/.test(banner)) problems.push('styles.css: on the guided run .update-banner is placed at the top — z-index 900 there covers the back arrow, the exercise menu and the reminder bar whole');
+  contract("on the guided run nothing of the app's is raised at the foot: a toast's lane on the reminder bar's own anchor with no bottom, entering from above; no bottom rule of that screen's own; the lane given once by showToast() and left alone by hideToast(); the run's last word with its lane; a bar arriving moves a standing toast under it; a sheet keeps no room for a toast that is not at its foot; a banner waits for the run to end", problems);
 }
 
 console.log(failures.length ? `\ncheck-contracts: ${failures.length} broken contract(s)` : '\ncheck-contracts: all contracts hold');

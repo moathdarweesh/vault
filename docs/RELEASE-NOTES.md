@@ -2,6 +2,87 @@
 
 One section per release since v309, newest first, moved verbatim from `CLAUDE.md` in v401 (batch 6 of the 2026-09-25 review; `docs/REVIEW-2026-09-25.md`). `CLAUDE.md` is the guide and the authority for how the app works now. A section here records what one release changed and why, in the words written at the time, so a later section — or the guide — can supersede what an earlier one says.
 
+## v446 — on the guided run nothing of the app's is raised at the foot
+
+**The owner, in his words:** «لما أكون حاط الوضع الموجه وأنا بتمرن، الإشعارات ما بديها تطلع لي
+تحت أبدا، خليها تيجي من فوق. كل الإشعارات: انتهت الجلسة، أي إشي ثاني من إشعارات التطبيق تطلع من
+فوق، تطلع نبذة كذا صغيرة من فوق، كأنه إشعار طبيعي، لا تطلع لي إياها تحت.»
+
+**What was at the foot of that screen.** Every toast: the Undo raised by each tick of a set
+(ten seconds, above the rest bar and the floor bar, on the thumb's side), the refusals, a
+swap's «always», a sync notice. «Session saved», raised just after the run on the screen it
+returns to, and the Undo of a field typed as the run is left, raised one task after the blur.
+And a banner (an update, an announcement), which lay on the floor bar itself, Prev and Next
+under it, until it was answered. The reminder bar was already at the top.
+
+**What changed.**
+- A toast raised while the guided run is up comes from the top: the reminder bar's own anchor
+  (the safe inset + 8 px), coming DOWN into view, a small pill capped so the run's two header
+  corners (the back arrow, the exercise menu) stay in sight. `showToast()` decides the lane once, as the toast is raised (`.from-top`), and
+  it is kept through the fade.
+- The run's two late words come from the top too (`{ top: true }`), on whatever screen it
+  returns to: «session saved», and the Undo of a field typed as the run is left. The next toast
+  there is back at the foot: other screens are untouched.
+- The top lane is shared with the reminder bar. A toast stands 8 px under a bar that is already
+  there, and steps under a bar that arrives while it is up. It is not moved back up when the bar
+  leaves: a jump under a thumb about to press Undo is worse than a gap above the toast.
+- Undo's tap area grows toward the screen's edge instead of down onto the page.
+- A sheet opened on the run keeps no empty room at its foot for a toast that is at the top.
+- A banner WAITS while the run is up, and is at its own place the moment the run is left. It
+  is not moved to the top: with no clock, two buttons and 70 to 120 px of height it would cover
+  the run's two header corners, and the reminder bar whole (it is drawn over everything).
+- The rest timer and Prev/Next stay where they are: they are the screen's controls.
+
+**Why `bottom: auto !important`.** Every other rule that places a toast sets `bottom`, and
+several are more specific than a class on the toast (a floating rest, Food's «+», an open
+sheet). «Session saved» is raised on such screens. A box with `top` and `bottom` both set
+stretches between them; a toast from the top has no bottom, whatever a bottom rule says. It is
+the one place in the toast's rules where the word is needed, and contract 84 holds it.
+
+**Why the lane is never taken off.** A hidden toast is transparent, not gone. If `hideToast()`
+removed the class, a leaving toast would jump the height of the screen while it fades, the
+fault for which an older top rule (`#toast { top }`) was removed long ago. The lane is set
+when the next toast is raised, with the transition off for that one switch.
+
+**Tests.** `scripts/test-toast-place-ui.js`: the run's case is rewritten and three are added
+(16 cases, Arabic/dark and English/light), all by rectangles: at the top with a rest running,
+in the upper half, on neither the floor bar nor the rest bar, the back arrow beside it, a
+leaving toast waiting above its place in its lane, Undo's tap area above its button, over the
+scrim of a sheet that keeps no room for it; under a reminder bar in both orders of arrival;
+«session saved» at the top after a real run (a set typed and ticked, Finish, Save), the next
+toast at the foot, and the Undo of a field typed as the run is left (driven from the page: a
+mouse click blurs the field a task before it navigates, and would never show the defect); the
+banner taking no room on the run and back at its own rectangle off it; at 320 px with larger
+text the run's longest Undo beside both corners; the slide starting from above when the lane
+changes; no top left behind on the next toast at the foot. `scripts/test-run-home-ui.js` asks its one toast for the upper half.
+Contract 84 holds the wiring no rectangle shows on the day it is undone.
+
+**Seen to fail first.** 31 plants in memory, the repo's bytes hashed before and after: 15 on
+contract 84 (14 refused; one, a rule there that only pads the toast, must stay green and does)
+and 16 in a browser, among them v445 as shipped (the two bottom rules back). Each was caught by
+the check written for it.
+
+**Seen for real.** The running app in a browser, Arabic/dark at 375 px and English/light at
+320 px with larger text: a set ticked (the Undo at the top, under a reminder that was up), a
+sheet opened over the run, the run finished and saved, and the next toast on Home. Measured
+there too: the pill is one or two lines from 360 px up; the longest English Undo is four lines
+(106 px) at 320 px with larger text, the Arabic two (64 px). Not seen: a phone with a notch;
+the anchor adds the safe inset as the reminder bar's does.
+
+**A review, read-only, from three angles** (the behaviour on that screen, the checks, the
+stylesheet and the person), each finding argued against by a second reader: no blocker, 14
+smaller points. What it changed: the run's late Undo (it would have been raised at the foot of
+the next screen); the banner, which the first draft moved to the top, where it hid the reminder
+bar and the header's corners, and now waits; the cap tied to the 480 px app column; a standing
+toast no longer left with a stale top or moved up; four checks that were missing (the lane's
+switch, the stale top, the corners at 320 px, the late Undo) and contract 84's bottom-rule
+clause, which a selector list over two lines or a logical property escaped.
+
+**The fingerprint net** (`v445a` → `v446b`, views and sheets): 314 of 314 cells identical,
+26,706 elements compared, 0 differences. Nothing else moved.
+
+**The gate.** `npm run verify`: 84 contracts, lint clean, 38 suites passed and none failed (301 s pooled).
+
 ## v445 — a reminder says the gist and nothing else
 
 **The owner, in his words:** «بدي إياك الإشعارات تطورها. في أشياء مو لازم تكون موجودة في
@@ -72,6 +153,9 @@ the week ahead); an alarm armed before the update keeps its old words until then
 leftovers and the delivery paths), each finding argued against by a second reader: no blocker. One older defect found and fixed in this release (the stale figure, above), six smaller points acted on (the workout body that was false half an hour early, the water title said whole, two leftover payload counters, an inert Arabic check, the missed body unheld by any test, three stale lines), two refuted.
 
 **The gate.** `npm run verify`: 83 contracts, lint clean, 38 suites passed and none failed (271 s pooled).
+
+**After the push (45ea08a).** Live at 445 (the site's `version.json`, and the served
+`js/i18n.js` carries «استعدّ له»). GitHub's run 47553047083: 38 passed · 0 failed (275.5 s).
 
 ## v444 — on Food the «+» stands above the floating rest bar
 
