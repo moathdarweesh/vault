@@ -83,6 +83,9 @@ clause, which a selector list over two lines or a logical property escaped.
 
 **The gate.** `npm run verify`: 84 contracts, lint clean, 38 suites passed and none failed (301 s pooled).
 
+**After the push (a8c1997).** Live at 446 (the site's `version.json`; the served `js/ui.js`
+carries the top lane). GitHub's run 47557641452: 38 passed · 0 failed (296.6 s).
+
 ## v445 — a reminder says the gist and nothing else
 
 **The owner, in his words:** «بدي إياك الإشعارات تطورها. في أشياء مو لازم تكون موجودة في
