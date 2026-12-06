@@ -514,6 +514,23 @@ these and nothing else.
   them line up as data. It is tabular by construction, so the old negative
   `letter-spacing` that tightened Inter's figures was removed — it fought the
   mono metrics.
+- **The font FILES the repo carries, and their licences (2026-12-06).** The web app
+  ships no font file (it loads both faces from Google Fonts). The repo carries seven: the
+  five the APK bundles for the home-screen widgets (`android/app/src/main/res/font/`: Plex
+  400 and 600, the mono 500 and 700, Archivo ExtraBold) and the test harness's Plex 500 and
+  700 (`scripts/fp/faces/`, not in the app). All seven are SIL Open Font License 1.1, which
+  asks that every copy carry its copyright notice and the licence: the APK's licences are in
+  `android/app/src/main/assets/licenses/` (one `OFL-<Family>.txt` per family: the mono's
+  and Archivo's open with the notice each font declares in its name table, the Plex one is
+  IBM's own licence file, whose 2017 notice with the Reserved Font Name «Plex» differs from
+  the files' «Copyright 2019 IBM Corp.»; and a `README.txt` that maps each renamed file to
+  its family; `res/font` takes font files only), the harness's beside its two files.
+  Contract 85 holds it: every font file git carries (or that lies in the two font folders)
+  is listed with its licence and its holder, the font's own notice names that holder, each
+  licence names the holder before the licence begins and then carries the WHOLE OFL 1.1 text (one
+  hash, line endings aside), and the index names each APK font. A new font comes with its
+  family's licence and a line in that contract, or the commit is refused. The APK published
+  today (build 25) predates the licences; the next build carries them.
 
 ### TWO MARKS: the LOCKUP inside the app, THE BARBELL on the outside (v403; THE CUT on the two public pages)
 

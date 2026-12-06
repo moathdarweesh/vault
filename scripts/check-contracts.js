@@ -3241,5 +3241,86 @@ const cssOwner = (i) => CSS_BLOCKS.reduce((best, b) => (b.open < i && b.close > 
   contract("on the guided run nothing of the app's is raised at the foot: a toast's lane on the reminder bar's own anchor with no bottom, entering from above; no bottom rule of that screen's own; the lane given once by showToast() and left alone by hideToast(); the run's last word with its lane; a bar arriving moves a standing toast under it; a sheet keeps no room for a toast that is not at its foot; a banner waits for the run to end", problems);
 }
 
+// ---------------------------------------------------------------- 85. every font the repo carries travels with its licence
+// 2026-12-06. Five fonts ship in the APK for the home-screen widgets
+// (android/app/src/main/res/font/) and two more sit in the test harness
+// (scripts/fp/faces/). All seven are under the SIL Open Font License 1.1, whose
+// §2 asks that every copy carry the copyright notice and the licence. Until this
+// day the five Android fonts carried their notice inside each file but the
+// licence text nowhere, in the repo or the APK (found by the review of the
+// harness's six faces). The licences now sit in android/app/src/main/assets/
+// licenses/ (packaged into the APK as they are; res/font takes font files only).
+// What would undo it without a sound: a font added (or swapped for another
+// foundry's) with no licence beside it, a licence file cut or edited, the index
+// losing a file.
+{
+  const problems = [];
+  const LIC = 'android/app/src/main/assets/licenses';
+  // Each font file → the licence text it travels with, and the holder its OWN name table names (nameID 0).
+  const FONTS = {
+    'android/app/src/main/res/font/vault_sans.ttf': [LIC + '/OFL-IBMPlexSansArabic.txt', 'IBM Corp.'],
+    'android/app/src/main/res/font/vault_sans_bold.ttf': [LIC + '/OFL-IBMPlexSansArabic.txt', 'IBM Corp.'],
+    'android/app/src/main/res/font/vault_mono_medium.ttf': [LIC + '/OFL-JetBrainsMono.txt', 'The JetBrains Mono Project Authors'],
+    'android/app/src/main/res/font/vault_mono_bold.ttf': [LIC + '/OFL-JetBrainsMono.txt', 'The JetBrains Mono Project Authors'],
+    'android/app/src/main/res/font/vault_display.ttf': [LIC + '/OFL-Archivo.txt', 'The Archivo Project Authors'],
+    'scripts/fp/faces/IBMPlexSansArabic-Medium.ttf': ['scripts/fp/faces/OFL.txt', 'IBM Corp.'],
+    'scripts/fp/faces/IBMPlexSansArabic-Bold.ttf': ['scripts/fp/faces/OFL.txt', 'IBM Corp.'],
+  };
+  // The OFL 1.1 text itself, from its first sentence to its end (line endings aside): one hash for every copy.
+  const OFL_START = 'This Font Software is licensed under the SIL Open Font License, Version 1.1.';
+  const OFL_BODY = '119ba510e2d0cc85d10869f73e5d4e739789c5569952498787961beb3abbbdf5';
+  // (a) every font file the repo carries is in the table: what git tracks (the index, so a staged file
+  // counts at the pre-commit hook), and what lies in the two font folders whether tracked or not.
+  const FONT_EXT = /\.(?:ttf|otf|woff2?)$/i;
+  let carried = [];
+  try {
+    carried = require('child_process').execFileSync('git', ['ls-files', '-z', '--', ':(icase)*.ttf', ':(icase)*.otf', ':(icase)*.woff', ':(icase)*.woff2'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\0').filter(Boolean);
+  } catch (_) {
+    problems.push('git ls-files could not list the font files the repo carries — this contract reads the index');
+  }
+  for (const dir of ['android/app/src/main/res/font', 'scripts/fp/faces']) {
+    if (fs.existsSync(path.join(root, dir))) for (const f of fs.readdirSync(path.join(root, dir))) if (FONT_EXT.test(f)) carried.push(dir + '/' + f);
+  }
+  carried = [...new Set(carried.map((f) => f.replace(/\\/g, '/')))];
+  for (const f of carried) if (!FONTS[f]) problems.push(`${f} is a font file with no licence named for it here — add the family's OFL text beside the others and a line to FONTS`);
+  for (const f of Object.keys(FONTS)) if (!carried.includes(f)) problems.push(`${f} is listed here but the repo no longer carries it`);
+  // (b) each font is the holder's: its own copyright notice (nameID 0) names the holder its licence names.
+  const notice = (file) => {
+    const b = fs.readFileSync(path.join(root, file));
+    const tables = {};
+    for (let i = 0, n = b.readUInt16BE(4); i < n; i++) { const o = 12 + i * 16; if (o + 16 > b.length) return null; tables[b.toString('latin1', o, o + 4)] = b.readUInt32BE(o + 8); }
+    if (tables.name === undefined) return null;
+    const at = tables.name, strings = at + b.readUInt16BE(at + 4);
+    for (let i = 0, n = b.readUInt16BE(at + 2); i < n; i++) {
+      const r = at + 6 + i * 12;
+      if (b.readUInt16BE(r) !== 3 || b.readUInt16BE(r + 6) !== 0) continue;   // Windows platform, nameID 0 (copyright), UTF-16BE
+      const str = b.subarray(strings + b.readUInt16BE(r + 10), strings + b.readUInt16BE(r + 10) + b.readUInt16BE(r + 8));
+      let s = ''; for (let k = 0; k + 1 < str.length; k += 2) s += String.fromCharCode(str.readUInt16BE(k));
+      return s;
+    }
+    return null;
+  };
+  for (const [font, [lic, holder]] of Object.entries(FONTS)) {
+    if (!exists(font)) continue;
+    let own = null;
+    try { own = notice(font); } catch (_) { own = null; }
+    if (!own || !own.includes(holder)) problems.push(`${font} declares «${own || 'no copyright notice'}», not «${holder}» — another foundry's font needs its own licence here`);
+    // (c) the licence text: present, naming the holder before the licence begins, and the whole OFL 1.1 after it.
+    if (!exists(lic)) { problems.push(`${lic} is missing — ${font} travels without its licence`); continue; }
+    const t = read(lic).split('\r\n').join('\n');
+    const at = t.indexOf(OFL_START);
+    if (at < 0 || !t.slice(0, at).includes(holder)) problems.push(`${lic} does not open with ${holder}'s copyright notice before the licence`);
+    else if (require('crypto').createHash('sha256').update(t.slice(at)).digest('hex') !== OFL_BODY) problems.push(`${lic} is not the whole SIL Open Font License 1.1 from «${OFL_START.slice(0, 40)}…» to its end — the text was cut or edited`);
+  }
+  // (d) the index names every font the APK bundles, and its licence.
+  const readme = exists(LIC + '/README.txt') ? read(LIC + '/README.txt') : '';
+  for (const [font, [lic]] of Object.entries(FONTS)) {
+    if (!font.startsWith('android/')) continue;
+    const name = font.split('/').pop(), licName = lic.split('/').pop();
+    if (!readme.split('\n').some((l) => l.includes(name) && l.includes(licName))) problems.push(`${LIC}/README.txt has no line naming ${name} with ${licName}`);
+  }
+  contract(`every font the repo carries travels with its licence: ${carried.length} font files, each with the SIL Open Font License 1.1 whole and its holder's notice (${new Set(Object.values(FONTS).map((v) => v[0])).size} licence texts; the APK's in ${LIC}/, indexed by README.txt), each font's own notice naming that holder`, problems);
+}
+
 console.log(failures.length ? `\ncheck-contracts: ${failures.length} broken contract(s)` : '\ncheck-contracts: all contracts hold');
 process.exit(failures.length ? 1 : 0);

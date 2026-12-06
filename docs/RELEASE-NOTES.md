@@ -2,6 +2,52 @@
 
 One section per release since v309, newest first, moved verbatim from `CLAUDE.md` in v401 (batch 6 of the 2026-09-25 review; `docs/REVIEW-2026-09-25.md`). `CLAUDE.md` is the guide and the authority for how the app works now. A section here records what one release changed and why, in the words written at the time, so a later section — or the guide — can supersede what an earlier one says.
 
+## 2026-12-06 — every font the repo carries travels with its licence (an Android asset and a contract: no web release)
+
+**What was missing.** The review of the harness's six faces (the next section) found that the
+five fonts the APK bundles for the home-screen widgets (`android/app/src/main/res/font/`:
+IBM Plex Sans Arabic 400 and 600, JetBrains Mono 500 and 700, Archivo ExtraBold) carried
+their copyright notice inside each file but no licence text anywhere, in the repo (public)
+or in the APK. All five are under the SIL Open Font License 1.1, whose §2 asks every copy to
+carry the notice and the licence. The owner asked for the follow-up the same day.
+
+**What now travels with them.** `android/app/src/main/assets/licenses/`, packaged into the
+APK as it is (`res/font` takes font files only, and `assets/` is tracked apart from the
+web copy `cap sync` writes): `OFL-IBMPlexSansArabic.txt` (Google Fonts' file for the family,
+the same as `scripts/fp/faces/OFL.txt`, with IBM's Reserved Font Name «Plex»),
+`OFL-JetBrainsMono.txt` and `OFL-Archivo.txt` (each opening with the notice the font itself
+declares in its name table, nameID 0, word for word, then the OFL 1.1 text), and `README.txt`,
+which maps each renamed file (`vault_sans.ttf` …) to its family, version and licence. Nothing
+was downloaded: the OFL 1.1 text is the same in every copy (the two new files' text was
+compared with IBM's line for line), and the two new notices came from their fonts. The
+Plex licence keeps IBM's own notice (2017, with the Reserved Font Name), which is not the
+one the Plex files declare («Copyright 2019 IBM Corp. All rights reserved.»): the index says
+so, and the contract holds the holder's NAME on both sides, not one notice to the letter.
+
+**Contract 85.** Every font file git carries (the index, so a staged file counts at the
+pre-commit hook), and any font file lying in the two font folders, is listed with its
+licence and its holder; the font's own nameID 0 names that holder; each licence opens with the
+holder's notice and continues with the WHOLE OFL 1.1, held by one hash of the text from its
+first sentence to its end (line endings aside); the index names each APK font with its
+licence; and if git cannot list the fonts the contract says so rather than passing.
+
+**Seen to fail first.** 10 plants in memory, the repo's bytes hashed before and after: the
+Archivo licence cut (its TERMINATION clause), one word of the licence changed, the JetBrains
+Mono notice replaced, the display font held to another foundry, a font with no licence line,
+a licence listed for a font the repo no longer carries, a licence file missing, the index
+losing a font, git unable to list the fonts: each refused by the clause written for it; and
+a licence checked out with CRLF line endings, which must stay green and does.
+
+**What it does not do.** The APK published today (build 25, `download/THE-VAULT.apk`) was
+built before the licences; the next build carries them (building and publishing it is the
+owner's call). No web file changed: the site stays at 446.
+
+**The gate.** `npm run verify`: 85 contracts, lint clean, 38 suites passed and none failed
+(278 s pooled). An independent review (two lenses, each finding checked by a skeptic) then
+held three findings, all wording: the index and the guide said every licence opens with the
+notice its font declares, which is false for Plex (above), and this line was a placeholder.
+Corrected; the contracts and the ten plants were run again after it.
+
 ## 2026-12-06 — Plex Medium and Bold in their own files: every weight the app asks for is drawn true (a test-harness change: no release, no shipped file)
 
 **The owner's word.** On 2026-11-22 the suites began to draw the app in its own faces, from the
