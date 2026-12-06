@@ -3019,29 +3019,42 @@ const cssOwner = (i) => CSS_BLOCKS.reduce((best, b) => (b.open < i && b.close > 
 // measured a face no user sees, and a different one per machine: five suites
 // were red on CI on every commit from v415 to v443 while green here, and two
 // suites carried a typed «× 1.12» to guess the brand's width from a narrow
-// fallback. scripts/fp/server.js now registers the brand's faces from the files
-// the repo already carries for the Android widgets (brandFaces), in every
-// fenced page. What can silently undo that, and what no suite would notice on
-// the machine where it happens: a font file swapped for another face or weight
-// (every measurement would change meaning), the app adopting a face the
-// harness does not register (that text would be measured in the fallback
-// again), a suite opening its page past the fence, the faces switched off by a
-// caller that measures layout, and the typed guess coming back.
+// fallback. scripts/fp/server.js now registers the brand's faces in every
+// fenced page (brandFaces). What can silently undo that, and what no suite
+// would notice on the machine where it happens: a font file swapped for another
+// face, weight or build (every measurement would change meaning), the app
+// adopting a face or a weight the harness does not register (that text would be
+// measured in the fallback, or in a neighbouring weight, again), a suite opening
+// its page past the fence, the faces switched off by a caller that measures
+// layout, and the typed guess coming back.
+// 2026-12-06. Plex 500 and 700 joined the four Android files (scripts/fp/faces/,
+// for the tests only; the owner's word for the download): every weight the app
+// asks the host for now has its own file, measured equal to the host's face to
+// 0.000 px, and the allowance that stood in for the two missing weights
+// (FACE_GAP, window.__fpGap) is gone. Each file is pinned by SHA-256: a new
+// build changes every width a suite reads, so it is measured against the host
+// again before its pin moves.
 {
   const problems = [];
   const server = read('scripts/fp/server.js');
   // Read from the text, like every contract here: one face per line, in this form.
   const facesSrc = (server.match(/^const BRAND_FACES = \[\r?\n([\s\S]*?)^\];/m) || ['', ''])[1];
-  const BRAND_FACES = [...facesSrc.matchAll(/^ {2}\['([^']+)', '([^']+)', '([^']+)'\],\r?$/gm)].map((m) => [m[1], m[2], m[3]]);
-  const FACE_DIR = (server.match(/^const FACE_DIR = '(\/[^']+\/)';/m) || [])[1] || '/';
-  const gapM = server.match(/^const FACE_GAP = \{ medium: ([\d.]+), bold: ([\d.]+) \};/m);
-  const FACE_GAP = gapM ? { medium: Number(gapM[1]), bold: Number(gapM[2]) } : null;
-  if (facesSrc.split('\n').filter((l) => l.trim()).length !== BRAND_FACES.length) problems.push('scripts/fp/server.js: a line of BRAND_FACES is not in the form «  [\'Family\', \'weight\', \'file.ttf\'],» — this contract cannot read it');
+  const BRAND_FACES = [...facesSrc.matchAll(/^ {2}\['([^']+)', '([^']+)', '(\/[^']+\.ttf)'\],\r?$/gm)].map((m) => [m[1], m[2], m[3]]);
+  if (facesSrc.split('\n').filter((l) => l.trim() && !/^\s*\/\//.test(l)).length !== BRAND_FACES.length) problems.push('scripts/fp/server.js: a line of BRAND_FACES is not in the form «  [\'Family\', \'weight\', \'/path/file.ttf\'],» — this contract cannot read it');
   // Code, not words: every clause below that looks for a CALL reads the file with its comments removed
   // (a «//» or a «/*» counts only at a line start or after a space, so 'http://…' and the route
   // pattern '**/*' survive: read plainly, that pattern opened a «comment» that swallowed the calls after it).
   const code = (t) => t.replace(/(^|[ \t])\/\*[\s\S]*?\*\//gm, '$1').replace(/(^|[ \t])\/\/.*$/gm, '$1');
-  // (a) the four files exist, each whole, and each IS the face and weight it is registered as.
+  // (a) the six files exist, each whole, each IS the face and weight it is registered as, and each is
+  // the very build that was measured against the font host (its SHA-256).
+  const PINNED = {
+    'android/app/src/main/res/font/vault_sans.ttf': '02609c5ef845ef511676c8badb24d1fc8b4aed3dc3b9d8bbdab22c14431b7c16',
+    'scripts/fp/faces/IBMPlexSansArabic-Medium.ttf': '1fe214ca7ff822ff8b73e5bb9584414bfc6c845e7ddab41f24ac4fce8e55a860',
+    'android/app/src/main/res/font/vault_sans_bold.ttf': '9e8b030f3326946e481c874a2f751c1321cb0708cba81b79e6c3f9ffacc931df',
+    'scripts/fp/faces/IBMPlexSansArabic-Bold.ttf': '05616a64c5dca137a327b30b1fe7f4fcd1e16892a332e1665b49d52038858044',
+    'android/app/src/main/res/font/vault_mono_medium.ttf': '3386a05f6ece969e4537de6be894170d20558e82f7d56c8c5d332972ef172160',
+    'android/app/src/main/res/font/vault_mono_bold.ttf': 'a1d92abc6b02a87faed23d98067ab1027e8e95242fd7c9978a072ea383b89d1a',
+  };
   const ttf = (file) => {
     const b = fs.readFileSync(path.join(root, file));
     if (b.length < 12) return null;
@@ -3064,29 +3077,35 @@ const cssOwner = (i) => CSS_BLOCKS.reduce((best, b) => (b.open < i && b.close > 
     }
     return { family, weight: b.readUInt16BE(tables['OS/2'] + 4) };
   };
-  if (BRAND_FACES.length !== 4) problems.push('scripts/fp/server.js: BRAND_FACES is not the four faces (Plex 400 and 600, the mono 500 and 700)');
+  if (BRAND_FACES.length !== 6) problems.push(`scripts/fp/server.js: BRAND_FACES is ${BRAND_FACES.length} faces, not the six (Plex 400, 500, 600 and 700, the mono 500 and 700)`);
   for (const [family, weight, file] of BRAND_FACES) {
-    const rel = FACE_DIR.replace(/^\//, '') + file;
+    const rel = file.replace(/^\//, '');
     if (!exists(rel)) { problems.push(`${rel} is missing — every fenced suite would stop at its first page.goto`); continue; }
     let got = null;
     try { got = ttf(rel); } catch (_) { got = null; }
     const [lo, hi] = String(weight).split(' ').map(Number).concat(NaN);
-    // A Plex file must be the LOWEST weight of its range: FACE_GAP widens the heavier line drawn in it.
-    // The mono is fixed-pitch, so either weight of its range draws the same advances.
-    const top = family === 'IBM Plex Sans Arabic' ? lo : (Number.isFinite(hi) ? hi : lo);
     if (!got) problems.push(`${rel} is not a whole TrueType file with name and OS/2 tables`);
     else {
       if (!got.family.startsWith(family)) problems.push(`${rel} is «${got.family}», registered by the harness as «${family}» — the suites would measure another face under the brand's name`);
-      if (!(got.weight >= lo && got.weight <= top)) problems.push(`${rel} is weight ${got.weight}, registered for ${weight}` + (top === lo && Number.isFinite(hi) ? ` — a Plex file must be its range's lowest weight (${lo}): FACE_GAP widens the ${hi} line drawn in it` : ''));
+      // Plex: ONE weight per file, the file's own (a range would draw a weight in a neighbouring file, narrow
+      // or wide). The mono is fixed-pitch: one file may draw a range, its advances are the same at every weight.
+      if (family === 'IBM Plex Sans Arabic' ? (Number.isFinite(hi) || got.weight !== lo) : !(got.weight >= lo && got.weight <= (Number.isFinite(hi) ? hi : lo))) problems.push(`${rel} is weight ${got.weight}, registered for «${weight}»` + (family === 'IBM Plex Sans Arabic' ? ' — a Plex file draws exactly its own weight' : ''));
     }
+    const pin = PINNED[rel];
+    const sha = require('crypto').createHash('sha256').update(fs.readFileSync(path.join(root, rel))).digest('hex');
+    if (!pin) problems.push(`${rel} is registered but not pinned — a face file joins PINNED here only after its widths were measured equal to the font host's`);
+    else if (sha !== pin) problems.push(`${rel} is not the build that was measured (SHA-256 ${sha.slice(0, 12)}…, pinned ${pin.slice(0, 12)}…) — measure the new file's advances against the face the font host serves at its weight (both scripts) before moving the pin`);
   }
-  // The allowance stands on which file draws which weight: Plex 500 in the 400 file, 700 in the 600 file.
-  const plex = BRAND_FACES.filter((f) => f[0] === 'IBM Plex Sans Arabic').map((f) => f[1]).sort().join(' | ');
-  if (plex !== '400 500 | 600 700') problems.push(`BRAND_FACES registers Plex for «${plex}», not «400 500 | 600 700» — FACE_GAP (a 500 line in the 400 file, a 700 line in the 600 file) would no longer describe what is drawn`);
-  // …and on its size: the true Medium was up to 4.2 % wider than the 400 file and the true Bold up to 2.7 %
-  // wider than the 600 file (19 strings, 2026-11-22). A smaller allowance is a guess again.
-  if (!(FACE_GAP && FACE_GAP.medium >= 1.045 && FACE_GAP.bold >= 1.03)) problems.push('scripts/fp/server.js: FACE_GAP no longer widens a 500 line by at least 1.045 and a 700 line by at least 1.03 — the measured gaps to the true Medium and Bold are 4.2 % and 2.7 %');
-  // (b) the app asks for these two families and no third: its stylesheet, its scripts and its font link.
+  for (const rel of Object.keys(PINNED)) if (!BRAND_FACES.some((f) => f[2] === '/' + rel)) problems.push(`${rel} is pinned here but no longer registered in BRAND_FACES`);
+  // The two files the tests downloaded travel with the family's licence, and nothing else sits beside them.
+  const FACES_DIR = 'scripts/fp/faces';
+  const ofl = exists(FACES_DIR + '/OFL.txt') ? read(FACES_DIR + '/OFL.txt') : '';
+  if (!/SIL OPEN FONT LICENSE Version 1\.1/.test(ofl) || !/IBM Corp\./.test(ofl)) problems.push(`${FACES_DIR}/OFL.txt is missing or is not the family's licence (IBM Corp., SIL Open Font License 1.1) — the two files the tests carry travel with it`);
+  // (An OS's own litter, a dotfile or Windows' desktop.ini / Thumbs.db, is not a face: never tracked, never on CI.)
+  const beside = (fs.existsSync(path.join(root, FACES_DIR)) ? fs.readdirSync(path.join(root, FACES_DIR)) : []).filter((f) => !/^\.|^(?:desktop\.ini|thumbs\.db)$/i.test(f));
+  for (const f of beside) if (f !== 'OFL.txt' && !PINNED[FACES_DIR + '/' + f]) problems.push(`${FACES_DIR}/${f} is neither a pinned face nor the licence`);
+  // (b) the app asks for these two families and no third: its stylesheet, its scripts and its font link;
+  // and every weight the link asks the host for is drawn here in a file of that weight (the mono: in its range).
   const families = new Set(BRAND_FACES.map((f) => f[0]));
   for (const m of CSS_CLEAN.matchAll(/font-family:\s*([^;}]+)[;}]/g)) {
     const first = m[1].replace(/\s*!important\s*$/i, '').trim().split(',')[0].trim().replace(/^['"]|['"]$/g, '');
@@ -3099,12 +3118,29 @@ const cssOwner = (i) => CSS_BLOCKS.reduce((best, b) => (b.open < i && b.close > 
   for (const f of JS) {
     if (/font-family\s*:|\bfontFamily\b|\.font\s*=/.test(code(src[f]))) problems.push(`${f} sets a font from script — a face set there is one the harness may not register, and nothing here reads it`);
   }
-  const asked = new Set([...html.matchAll(/fonts\.googleapis\.com\/css2\?([^"]+)"/g)].flatMap((m) => [...m[1].matchAll(/family=([^:&]+)/g)].map((x) => x[1].replace(/\+/g, ' '))));
+  const links = [...html.matchAll(/fonts\.googleapis\.com\/css2\?([^"]+)"/g)].map((m) => m[1]);
+  // The live link and its <noscript> copy are one request: a phone with scripts reads only the live one.
+  if (new Set(links).size !== 1) problems.push(`index.html carries ${links.length} font link(s) that are not one and the same request — the live link and its <noscript> copy must agree, or this contract reads weights a phone may never get`);
+  const asked = new Set(links.flatMap((q) => [...q.matchAll(/family=([^:&]+)/g)].map((x) => x[1].replace(/\+/g, ' '))));
   if ([...asked].sort().join(' | ') !== [...families].sort().join(' | ')) problems.push(`index.html asks the font host for «${[...asked].sort().join(' | ')}», the harness registers «${[...families].sort().join(' | ')}»`);
+  for (const q of links) for (const [, fam] of q.matchAll(/family=([^&]+)/g)) {
+    if (!/^[^:]+:wght@\d+(?:;\d+)*$/.test(fam)) problems.push(`index.html asks the font host for «${fam.replace(/\+/g, ' ')}» without its weights in the form «Name:wght@400;500» — this contract cannot see which weights the app draws`);
+  }
+  const weightsAsked = links.flatMap((q) => [...q.matchAll(/family=([^:&]+):wght@([\d;]+)/g)].flatMap((x) => x[2].split(';').map((w) => [x[1].replace(/\+/g, ' '), Number(w)])));
+  for (const [family, w] of weightsAsked) {
+    const drawn = BRAND_FACES.some(([f, weight]) => { const [lo, hi] = weight.split(' ').map(Number).concat(NaN); return f === family && (Number.isFinite(hi) ? w >= lo && w <= hi : w === lo); });
+    if (!drawn) problems.push(`index.html asks the host for ${family} ${w}, and no file registered by the harness draws that weight — its text would be measured in a neighbouring weight`);
+  }
+  // …and the other way: the harness draws no weight a phone never gets (a weight dropped from the
+  // link is drawn there in a neighbour, while a fenced page would still draw it true).
+  for (const [f, weight] of BRAND_FACES) {
+    const [lo, hi] = weight.split(' ').map(Number).concat(NaN);
+    if (!weightsAsked.some(([fam, w]) => fam === f && (Number.isFinite(hi) ? w >= lo && w <= hi : w === lo))) problems.push(`the harness registers ${f} ${weight}, a weight index.html does not ask the host for — a phone draws that text in a neighbouring weight, the suites would measure it true`);
+  }
   // (c) fence() draws them unless a caller says no, and the one caller that says anything is the boot timer.
   const serverCode = code(server);
   if (!/async function fence\(page, \{ faces = true \} = \{\}\) \{/.test(serverCode) || !/if \(faces\) await brandFaces\(page\);/.test(serverCode)) problems.push('scripts/fp/server.js: fence(page) no longer calls brandFaces(page) by default');
-  if (!/await page\.addInitScript\(installFaces, \{ dir: FACE_DIR, faces: BRAND_FACES, /.test(serverCode)) problems.push('scripts/fp/server.js: brandFaces() no longer installs BRAND_FACES from FACE_DIR in every document');
+  if (!/await page\.addInitScript\(installFaces, \{ faces: BRAND_FACES, wait: FACE_WAIT_MS \}\);/.test(serverCode)) problems.push('scripts/fp/server.js: brandFaces() no longer installs BRAND_FACES in every document');
   const scripts = fs.readdirSync(path.join(root, 'scripts')).filter((f) => f.endsWith('.js'));
   // ANY second argument to fence()/fenceFn(): an options object over several lines or held in a variable is seen too.
   const off = scripts.filter((f) => f !== 'check-contracts.js' && /\bfence(?:Fn)?\(\s*[\w.]+\s*,/.test(code(read('scripts/' + f))));
@@ -3121,21 +3157,31 @@ const cssOwner = (i) => CSS_BLOCKS.reduce((best, b) => (b.open < i && b.close > 
     pagesSeen += pages;
     if (drawn < pages) problems.push(`scripts/${f} opens ${pages} page(s) and asks for the faces ${drawn} time(s) (fence() or brandFaces(page)) — a page past them is drawn in the machine's fallback face`);
   }
-  // (e) the typed guess is gone: no script names it, and the two suites that carried it take the
-  // allowance at every site that compares a width, with no typed factor beside it.
-  for (const f of scripts.filter((f) => f !== 'check-contracts.js')) {
-    if (/\bWIDER\b/.test(code(read('scripts/' + f)))) problems.push(`scripts/${f} carries WIDER — a typed widening factor guesses one machine's fallback face (it failed on CI's)`);
-  }
-  const SITES = {
-    'test-food-log-ui.js': ['window.__fpGap(name)', 'window.__fpGap(nums)', 'gap: window.__fpGap(n)', 'n.width * n.gap <= n.chord', '(hd.nameW + hd.numsW) * hd.gap <= hd.headW'],
-    'test-cardio-sleep-ui.js': ['const k = window.__fpGap(n);', 'w: (L.right - L.left) * k'],
+  // Two suites prove it in the page: what loaded is exactly what the harness registers, and nothing else.
+  // The comparison itself, not the words: what the page reports as loaded, deepEqual to the list
+  // (a subset loop, a log line or a string with the same words would drop «and nothing else»).
+  const LIST = String.raw`BRAND_FACES\.map\(\(\[family, weight\]\) => family \+ ' ' \+ weight\)\.sort\(\)`;
+  const LOADED = String.raw`\[\.\.\.document\.fonts\]\.filter\(\(f\) => f\.status === 'loaded'\)\.map\(\(f\) => f\.family\.replace\(\/\["'\]\/g, ''\) \+ ' ' \+ f\.weight\)`;
+  const FACE_ASSERTS = {
+    'test-food-log-ui.js': [new RegExp('faces: ' + LOADED + ','), new RegExp(String.raw`assert\.deepEqual\(\[\.\.\.c\.faces\]\.sort\(\), ` + LIST + ',')],
+    'test-sync-status-ui.js': [new RegExp(String.raw`assert\.deepEqual\(await page\.evaluate\(\(\) => ` + LOADED + String.raw`\.sort\(\)\),\s*` + LIST + ',')],
   };
-  for (const [f, sites] of Object.entries(SITES)) {
-    const t = code(read('scripts/' + f));
-    for (const site of sites) if (!t.includes(site)) problems.push(`scripts/${f} no longer carries «${site}» — a 500 or 700 line is drawn in a lighter file and would be measured narrow`);
-    if (/[*]\s*1\.\d|\?\s*1\s*:\s*1\.\d/.test(t)) problems.push(`scripts/${f} multiplies by a typed 1.x — the allowance is window.__fpGap(el), measured, never typed`);
+  for (const [f, res] of Object.entries(FACE_ASSERTS)) {
+    if (!res.every((re) => re.test(code(read('scripts/' + f))))) problems.push(`scripts/${f} no longer asserts that the faces loaded in its page are exactly BRAND_FACES (the page's loaded faces, deepEqual to the list)`);
   }
-  contract(`the suites measure the app in the app's own faces: ${BRAND_FACES.length} files in ${FACE_DIR} that are whole and are the faces and weights they are registered as, the app asking for the same ${families.size} families and no third (stylesheet, scripts, font link), fence() drawing them for every caller but the boot timer, ${pagesSeen} test pages each asking for them (test-startup.js and test-brand-icon.js excepted, by name), no typed widening factor`, problems);
+  // (e) no allowance and no typed guess: no script carries the retired allowance or a typed widening
+  // factor, and the two suites that once carried the guess multiply no measured width by a typed 1.x.
+  // The harness itself too: scripts/fp/ is where the allowance lived.
+  const harness = fs.readdirSync(path.join(root, 'scripts', 'fp')).filter((f) => f.endsWith('.js')).map((f) => 'fp/' + f);
+  for (const f of scripts.filter((f) => f !== 'check-contracts.js').concat(harness)) {
+    const t = code(read('scripts/' + f));
+    if (/\bWIDER\b/.test(t)) problems.push(`scripts/${f} carries WIDER — a typed widening factor guesses one machine's fallback face (it failed on CI's)`);
+    if (/__fpGap|\bFACE_GAP\b/.test(t)) problems.push(`scripts/${f} uses the retired allowance (__fpGap / FACE_GAP) — every weight has its own file now: a width read in the page is the width on a phone`);
+  }
+  for (const f of ['test-food-log-ui.js', 'test-cardio-sleep-ui.js']) {
+    if (/[*]\s*1\.\d|\?\s*1\s*:\s*1\.\d/.test(code(read('scripts/' + f)))) problems.push(`scripts/${f} multiplies by a typed 1.x — a measured width needs no factor in the app's own faces`);
+  }
+  contract(`the suites measure the app in the app's own faces: ${BRAND_FACES.length} files that are whole, are the faces and weights they are registered as and are the builds measured against the font host (pinned), every weight the font link asks for drawn in its own file, the licence beside the two the tests carry, the app asking for the same ${families.size} families and no third (stylesheet, scripts, font link), fence() drawing them for every caller but the boot timer, ${pagesSeen} test pages each asking for them (test-startup.js and test-brand-icon.js excepted, by name), no allowance and no typed widening factor`, problems);
 }
 
 // ---------------------------------------------------------------- 84. on the guided run nothing of the app's is raised at the foot

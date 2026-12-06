@@ -493,14 +493,13 @@ const CASES = [
               const cy = ring.top + ring.height / 2;
               const sw = parseFloat(getComputedStyle(fg).strokeWidth) * (ring.width / 120);
               const R = 54 * (ring.width / 120) - sw / 2;
-              // The page is drawn in the app's own faces (fp/server.js, brandFaces).
-              // The repo carries no Plex Bold, so the 700 verdict is in the 600
-              // file, a little narrow: each line's width is taken at its own
-              // allowance, __fpGap (1 for the figure: the mono is exact). Until
-              // 2026-11-22 every line was widened by a typed 1.12, a guess for a
-              // narrow fallback face that failed this case on CI's wide one.
+              // The page is drawn in the app's own faces (fp/server.js, brandFaces),
+              // every weight in its own file since 2026-12-06: a line's width here
+              // is its width on a phone. Until 2026-11-22 every line was widened by
+              // a typed 1.12, a guess for a narrow fallback face that failed this
+              // case on CI's wide one; until 2026-12-06 the 700 verdict was drawn in
+              // the 600 file and taken at an allowance (window.__fpGap).
               const lines = [...h.querySelectorAll('.cal-ring-center > *')].map((n) => {
-                const k = window.__fpGap(n);
                 const range = document.createRange(); range.selectNodeContents(n);
                 const ls = [];
                 for (const r of range.getClientRects()) {
@@ -510,8 +509,8 @@ const CASES = [
                   if (!L) { ls.push({ left: r.left, right: r.right, top: r.top, bottom: r.bottom }); continue; }
                   L.left = Math.min(L.left, r.left); L.right = Math.max(L.right, r.right); L.top = Math.min(L.top, r.top); L.bottom = Math.max(L.bottom, r.bottom);
                 }
-                return { text: n.textContent.trim(), n: ls.length, scroll: n.scrollWidth, client: n.clientWidth, k,
-                  fit: ls.map((L) => { const dy = Math.max(Math.abs(L.top - cy), Math.abs(L.bottom - cy)); return { w: (L.right - L.left) * k, chord: 2 * Math.sqrt(Math.max(0, R * R - dy * dy)), inside: dy <= R }; }) };
+                return { text: n.textContent.trim(), n: ls.length, scroll: n.scrollWidth, client: n.clientWidth,
+                  fit: ls.map((L) => { const dy = Math.max(Math.abs(L.top - cy), Math.abs(L.bottom - cy)); return { w: L.right - L.left, chord: 2 * Math.sqrt(Math.max(0, R * R - dy * dy)), inside: dy <= R }; }) };
               });
               const rows = h.querySelector('.slp-rows').getBoundingClientRect();
               const hr = h.getBoundingClientRect();
@@ -533,7 +532,7 @@ const CASES = [
               assert.equal(L.n, 1, `${where}: «${L.text}» is ONE line`);
               for (const f of L.fit) {
                 assert.ok(f.inside, `${where}: «${L.text}» runs below the ring's inner circle`);
-                assert.ok(f.w <= f.chord + 0.5, `${where}: «${L.text}» sits on the ring stroke (${f.w.toFixed(1)}px at x${L.k}, chord ${f.chord.toFixed(1)}px)`);
+                assert.ok(f.w <= f.chord + 0.5, `${where}: «${L.text}» sits on the ring stroke (${f.w.toFixed(1)}px, chord ${f.chord.toFixed(1)}px)`);
               }
             }
             assert.equal(c.stacked, width < 360 || (lg && width < 375), `${where}: the ring ${c.stacked ? 'stacks above' : 'sits beside'} the rows`);

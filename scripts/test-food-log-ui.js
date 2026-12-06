@@ -15,7 +15,7 @@ const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { start, fence } = require('./fp/server.js');
+const { start, fence, BRAND_FACES } = require('./fp/server.js');
 
 const C = 339.29;                       // the r=54 ring, as js/food.js draws it
 const TGT = { calories: 2000, protein: 150, carbs: 200, fat: 60 };
@@ -38,10 +38,10 @@ const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg}: ${a}
 //
 // IN THE APP'S OWN FACES (2026-11-22). fence() aborts Google Fonts AND draws
 // the page in the brand's faces from the repo's own files (fp/server.js,
-// brandFaces), so a width read here is the width on a phone. The repo carries
-// no Plex Medium or Bold: a 500 or 700 line is in the 400 or 600 file, a
-// little narrow, and each measured width is taken at that line's allowance,
-// `gap` (window.__fpGap: 1.045, 1.03, or 1 — the mono is exact).
+// brandFaces), so a width read here is the width on a phone: every weight the
+// app asks for has its own file, equal to the host's face to 0.000 px. From
+// 2026-11-22 to 2026-12-06 a 500 or 700 line was drawn in the 400 or 600 file
+// and each width here was taken at an allowance (window.__fpGap); no more.
 // From v405 to v443 every width was multiplied by a typed 1.12 instead, a guess
 // for a fallback face NARROWER than the brand's. GitHub's runner falls back to
 // a wider one, where the guess widened it again: «بروتين» + «125.5 / 150g» was
@@ -51,7 +51,7 @@ const fits = (c, where) => {
   for (const n of c.centre) {
     assert.ok(n.scroll <= n.client, `${where}: «${n.text}» clips its box (${n.scroll} > ${n.client}, ring ${c.ringPx}px)`);
     assert.ok(n.inside, `${where}: «${n.text}» runs below the ring's inner circle`);
-    assert.ok(n.width * n.gap <= n.chord + 0.5, `${where}: «${n.text}» sits on the ring stroke (${n.width.toFixed(1)}px wide${n.gap > 1 ? ` × ${n.gap} for the face the repo does not carry = ${(n.width * n.gap).toFixed(1)}` : ''}, ${n.chord.toFixed(1)}px chord, ring ${c.ringPx}px)`);
+    assert.ok(n.width <= n.chord + 0.5, `${where}: «${n.text}» sits on the ring stroke (${n.width.toFixed(1)}px wide, ${n.chord.toFixed(1)}px chord, ring ${c.ringPx}px)`);
   }
 };
 
@@ -104,7 +104,7 @@ const card = (page) => page.evaluate(() => {
     // (document.fonts.check() answers true for a family with no face at all).
     faces: [...document.fonts].filter((f) => f.status === 'loaded').map((f) => f.family.replace(/["']/g, '') + ' ' + f.weight),
     // Each macro track's head: the name and the figures must each be ONE line,
-    // and their ink (at the allowance of the heavier of the two) must share the head's width.
+    // and their ink must share the head's width.
     heads: mini ? [...mini.querySelectorAll('.macro-track-head')].map((h) => {
       // LINES, not fragments: a range over «<span class=num>125.5</span> / <span class=num>150</span>g»
       // answers one rect per inline box, six on one line. Rows are counted by
@@ -121,7 +121,7 @@ const card = (page) => page.evaluate(() => {
       };
       const w = (el) => { const r = document.createRange(); r.selectNodeContents(el); return r.getBoundingClientRect().width; };
       const name = h.querySelector('.macro-track-name'), nums = h.querySelector('.macro-track-nums');
-      return { name: name.textContent.trim(), nums: nums.textContent.replace(/\s+/g, ' ').trim(), nameLines: one(name), numsLines: one(nums), nameW: w(name), numsW: w(nums), headW: h.clientWidth, gap: Math.max(window.__fpGap(name), window.__fpGap(nums)) };
+      return { name: name.textContent.trim(), nums: nums.textContent.replace(/\s+/g, ' ').trim(), nameLines: one(name), numsLines: one(nums), nameW: w(name), numsW: w(nums), headW: h.clientWidth };
     }) : [],
     // The three centre lines: nothing may run past its box, in either language,
     // at any scale — and nothing may cross the STROKE either. `chord` is the
@@ -149,7 +149,7 @@ const card = (page) => page.evaluate(() => {
         return lines.map((L, i) => {
           const dy = Math.max(Math.abs(L.top - cy), Math.abs(L.bottom - cy));
           return { text: lines.length > 1 ? `${text} (line ${i + 1}/${lines.length})` : text, scroll: n.scrollWidth, client: n.clientWidth,
-            width: L.right - L.left, gap: window.__fpGap(n), chord: 2 * Math.sqrt(Math.max(0, R * R - dy * dy)), inside: dy <= R };
+            width: L.right - L.left, chord: 2 * Math.sqrt(Math.max(0, R * R - dy * dy)), inside: dy <= R };
         });
       });
     })() : [],
@@ -513,9 +513,7 @@ async function run() {
       await page.evaluate((d) => DB.foodLogs.listForDate(d).forEach((r) => DB.foodLogs.remove(d, r.id)), tomorrow);
 
       // L6 — the 340–374px band: every macro-track head stays ONE line, name
-      // and figures, at the widest realistic figures, at both scales. The head's
-      // ink is taken at the larger allowance of its two parts (window.__fpGap), as
-      // each ring line is taken at its own.
+      // and figures, at the widest realistic figures, at both scales.
       await page.evaluate((d) => {
         DB.foodLogs.listForDate(d).forEach((r) => DB.foodLogs.remove(d, r.id));
         DB.foodLogs.add(d, { name: 'QA wide', servings: 1, calories: 1850, protein: 125.5, carbs: 250.5, fat: 55.5, source: 'manual' });
@@ -532,7 +530,7 @@ async function run() {
           for (const hd of c.heads) {
             assert.equal(hd.nameLines, 1, `«${hd.name}» is one line (head ${hd.headW}px)`);
             assert.equal(hd.numsLines, 1, `«${hd.nums}» is one line (head ${hd.headW}px)`);
-            assert.ok((hd.nameW + hd.numsW) * hd.gap <= hd.headW, `«${hd.name}» + «${hd.nums}» = ${(hd.nameW + hd.numsW).toFixed(1)}px${hd.gap > 1 ? ` × ${hd.gap} = ${((hd.nameW + hd.numsW) * hd.gap).toFixed(1)}` : ''} does not share a ${hd.headW}px head`);
+            assert.ok(hd.nameW + hd.numsW <= hd.headW, `«${hd.name}» + «${hd.nums}» = ${(hd.nameW + hd.numsW).toFixed(1)}px does not share a ${hd.headW}px head`);
           }
           fits(c, where);
         });
@@ -542,8 +540,8 @@ async function run() {
       await page.evaluate(() => { DB.prefs.setTextLg(false); document.body.classList.remove('text-lg'); });
       await page.evaluate((TGT) => DB.nutrition.setTargets(TGT), TGT);
       measured.faces = c.faces;
-      // Not a figure of speech: the four files really are what this page is drawn in.
-      assert.deepEqual([...c.faces].sort(), ['IBM Plex Sans Arabic 400 500', 'IBM Plex Sans Arabic 600 700', 'JetBrains Mono 400 500', 'JetBrains Mono 700'], `${lang}: the page is drawn in the app's own four faces and nothing else is loaded`);
+      // Not a figure of speech: the harness's files really are what this page is drawn in.
+      assert.deepEqual([...c.faces].sort(), BRAND_FACES.map(([family, weight]) => family + ' ' + weight).sort(), `${lang}: the page is drawn in the app's own ${BRAND_FACES.length} faces and nothing else is loaded`);
       assert.deepEqual(found, [], `${lang}: the v405 findings`);
 
       // (e) no targets: the four tiles, exactly as before, and their text-node patching

@@ -2,6 +2,88 @@
 
 One section per release since v309, newest first, moved verbatim from `CLAUDE.md` in v401 (batch 6 of the 2026-09-25 review; `docs/REVIEW-2026-09-25.md`). `CLAUDE.md` is the guide and the authority for how the app works now. A section here records what one release changed and why, in the words written at the time, so a later section — or the guide — can supersede what an earlier one says.
 
+## 2026-12-06 — Plex Medium and Bold in their own files: every weight the app asks for is drawn true (a test-harness change: no release, no shipped file)
+
+**The owner's word.** On 2026-11-22 the suites began to draw the app in its own faces, from the
+four TTFs the repo carries for the Android widgets; Plex Medium and Bold were not among them, and
+adding them was a download, his call. Asked again after v446 («أنزّلهما؟»), he answered «كمل لا
+ترجعلي».
+
+**The files.** `scripts/fp/faces/IBMPlexSansArabic-Medium.ttf` (224,816 bytes) and
+`IBMPlexSansArabic-Bold.ttf` (229,352 bytes), with the family's licence, `OFL.txt` (IBM Corp.,
+SIL Open Font License 1.1), from the font host the app itself uses: Google Fonts' «v15» TTFs
+(`fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700`, a plain agent).
+The same request returns the two Android files byte for byte (SHA-256 equal), so the four Plex
+files are one build, Version 1.101. Before either file touched the repo, its name table was
+read (the family, the weight class 500 and 700, the version; font tables only: outlines, metrics, layout, hinting).
+They are for the tests: `scripts/build-www.js` copies none of `scripts/` into the APK.
+
+**What is exact now.** Each Plex weight the font link asks for (400, 500, 600, 700) is drawn in
+its own file. Against the faces a browser loads from the host, the two hosts admitted, at the
+SAME weight: 25 strings in both scripts (the 19 of 2026-11-22 and six of the app's newest
+words), every one equal to 0.000 px at every weight; the mono 0.6 em a figure at 400, 500 and
+700 in both. Until this day a 500 line was drawn in the 400 file and a 700 line in the 600
+file, up to 4.2 % and 2.7 % narrow.
+
+**What went with the gap.** `FACE_GAP` and `window.__fpGap(el)` (the allowance a width check
+multiplied by) are gone from the harness and from the two suites that used it
+(`test-food-log-ui.js`: the ring's lines and the track heads; `test-cardio-sleep-ui.js`: the
+sleep ring); a measured width is compared with its box as it is, and a line count or a
+scrollWidth is no longer lenient for Plex text at 500 and 700. The two suites that list the
+faces loaded in the page assert them against `BRAND_FACES` itself (six), not a typed copy.
+`BRAND_FACES` holds a path per face (two folders), and a face that does not load names its
+file in the error.
+
+**Contract 83, rewritten.** Six files, each whole and each the face and weight it is registered
+as (a Plex file exactly its own weight: the old «400 500» range is refused; the mono's file
+may draw a range), each pinned by SHA-256 (a new build is measured against the host before its
+pin moves), nothing pinned that is not registered; the licence beside the two downloaded files
+and nothing else in their folder; every weight the font link asks for drawn by a registered
+file and every registered weight asked for by the link (both ways: a weight dropped from the
+link would be drawn true here and in a neighbour on a phone), the live link and its
+`<noscript>` copy one and the same request, every family in the link naming its weights; the
+two face lists asserted as the comparison itself (the page's loaded faces `deepEqual` to
+`BRAND_FACES`, not the words in a comment, a string or a subset loop); no `__fpGap` or `FACE_GAP` in any script, the
+harness under `scripts/fp/` included. Unchanged: the two families and no third, `fence()`
+drawing them for every caller but the boot timer, every test page asking for them, no typed
+widening factor. `*.ttf` is marked binary in `.gitattributes`.
+
+**Seen to fail first.** 31 plants in memory, the repo's bytes hashed before and after: 22 on
+the contract (21 refused, each by the clause written for it; one, the faces' lines reordered,
+must stay green and does) and 9 in a browser: the Medium misnamed (the suite stops at its first
+goto, naming the file), a missing Bold swallowed in silence (the food log's face list refuses),
+a face that never finishes loading (an error after the wait, not a hang), the own-filter page
+without its faces, and five of the 2026-11-22 cases made to fail again by a longer string, now
+with no allowance (the sleep verdict, a macro name, the muscle hint, a Home label, the recipe
+caption at 320 px). The first run of the plants found a hole: the clause against the retired
+allowance read only the top of `scripts/`, not the harness in `scripts/fp/`, where the
+allowance had lived; it reads both now.
+
+**A review, read-only, from three angles** (the harness and the suites at run time, contract 83
+as a check on Windows and on ubuntu, the truth of the docs and the licence), each finding
+argued against by a second reader: no blocker; five held. What it changed: the weight
+coverage now runs both ways and the live link and its `<noscript>` copy must be one request
+(dropping 600 from the link left the contract green while a phone would draw that text in
+700); the face-list clause pins the comparison itself (a subset loop passed the old substring
+test); two comments that still described four files (`scripts/ux-audit.js`,
+`scripts/measure-boot.js`) and the v442 line of the guide; OS litter (a dotfile,
+`desktop.ini`, `Thumbs.db`) is not counted as a stranger beside the faces. Four plants were
+added for the tightened clauses. One finding is older than this change and left for its own
+piece of work: the five OFL fonts under `android/app/src/main/res/font/` (Plex 400 and 600,
+the mono, Archivo) carry their copyright inside each file but no licence text anywhere in
+the repo or the APK.
+
+**What the true faces changed in the app's own checks: nothing failed.** With every weight
+exact, the whole gate passed as it was: no fit case was hiding behind the allowance.
+
+**The gate.** `npm run verify`: 84 contracts, lint clean, 38 suites passed and none failed (281 s pooled), run once more after the review's changes.
+
+**What still differs from a phone:** a glyph the brand faces do not carry (an emoji) comes from
+the machine's fallback, as on a phone; these are the full fonts, so a glyph the host's subsets
+do not serve is drawn here in the brand face; and the browser build. The fingerprint net
+refuses to diff a record taken before this day against one taken after (the faces stamp
+changed).
+
 ## v446 — on the guided run nothing of the app's is raised at the foot
 
 **The owner, in his words:** «لما أكون حاط الوضع الموجه وأنا بتمرن، الإشعارات ما بديها تطلع لي

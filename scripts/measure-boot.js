@@ -52,7 +52,7 @@ const stat = (a) => {
   for (const [lane, latency] of LANES) {
     const ctx = await browser.newContext();
     const page = await ctx.newPage();
-    // faces: false — this tool times the app's OWN boot; the harness's four
+    // faces: false — this tool times the app's OWN boot; the harness's six
     // font files (fp/server.js, brandFaces) are not part of it.
     const seen = await fence(page, { faces: false });
     const cdp = await ctx.newCDPSession(page);
