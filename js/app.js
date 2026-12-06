@@ -12,7 +12,7 @@
 // build. The literal below is the fallback (file://, or a stripped query) and is
 // still bumped by `npm run release` — see CLAUDE.md "CACHE WORKFLOW".
 const VAULT_BUILD = (() => {
-  const FALLBACK = 'v446';
+  const FALLBACK = 'v447';
   try {
     const src = (document.currentScript && document.currentScript.src) || '';
     const m = src.match(/[?&]v=(\d+)/);
@@ -1609,13 +1609,17 @@ function runQuickAction(url) {
 //
 // The patterns are deliberately short. A set ✓ is the tap you make forty times
 // in a workout, so it gets the smallest possible tick; a personal best is the
-// rare one and earns a double. The rest-timer alarm keeps its own longer
-// pattern - it has to reach you with the phone face down.
+// rare one and earns a double. The end of a rest keeps its own longer pattern
+// ('rest') - it has to reach you with the phone face down - and goes through
+// here too (v447): the Vibration switch is one promise, and with it off the
+// end of a rest used to buzz anyway. The rest beep still sounds; a locked
+// phone's rest notification follows the system's own notification settings.
+// Contract 76 holds every navigator.vibrate call to this function.
 function buzz(kind) {
   try {
     if (!navigator.vibrate) return;
     if (!DB.prefs.haptics()) return;
-    navigator.vibrate(kind === 'pr' ? [16, 60, 26] : 12);
+    navigator.vibrate(kind === 'pr' ? [16, 60, 26] : kind === 'rest' ? [200, 100, 200] : 12);
   } catch (_) {}
 }
 
@@ -7531,7 +7535,7 @@ function startRestTimer(seconds, setIndex, exId, setRef) {
   arm();
   const finish = () => {
     stopRestTimer();
-    try { if (navigator.vibrate) navigator.vibrate([200, 100, 200]); } catch (_) {}
+    buzz('rest');   // under the Vibration switch, as every buzz (v447)
     playRestBeep();
   };
   const tick = () => {

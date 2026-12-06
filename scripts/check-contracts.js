@@ -2543,13 +2543,37 @@ const cssOwner = (i) => CSS_BLOCKS.reduce((best, b) => (b.open < i && b.close > 
 // the published APK 25 on 2026-09-27, the permission list has no VIBRATE, so
 // every buzz was most likely silent on the phone while the switch said on.
 // A shipped script that vibrates needs the permission in the manifest; it
-// reaches phones with the next APK.
+// reaches phones with the next APK (it did: APK 26, 2026-12-06).
+// v447: and every vibration goes through buzz(), behind the Vibration switch.
+// The end of a rest called navigator.vibrate itself, so with the switch off the
+// phone still buzzed 200-100-200 after every rest (found by the APK 26 review,
+// seen in real Chrome). One buzzer: navigator.vibrate is called only inside
+// buzz(), buzz() asks DB.prefs.haptics() before it, and the rest's end asks it.
 {
   const problems = [];
-  const callers = JS.filter((f) => /navigator\.vibrate\s*\(/.test(src[f] || ''));
+  // Whole-line comments only, so a string or a route pattern never reads as one.
+  const uncomment = (s) => s.replace(/^[ \t]*\/\*[\s\S]*?\*\//gm, '').replace(/^[ \t]*\/\/.*$/gm, '');
+  const callers = JS.filter((f) => /navigator\.vibrate\s*\(/.test(uncomment(src[f] || '')));
   const manifest = read('android/app/src/main/AndroidManifest.xml').replace(/<!--[\s\S]*?-->/g, '');
   if (callers.length && !/<uses-permission\s+android:name="android\.permission\.VIBRATE"\s*\/>/.test(manifest)) problems.push(`${callers.join(', ')} call navigator.vibrate, and AndroidManifest.xml declares no android.permission.VIBRATE — inside the APK every buzz is silent`);
-  contract(`a script that vibrates has the permission to (${callers.length} caller file(s), android.permission.VIBRATE in the manifest)`, problems);
+  const app = uncomment(src['js/app.js'] || '');
+  const head = app.indexOf('function buzz(kind) {');
+  let body = '';
+  if (head < 0) problems.push('js/app.js has no `function buzz(kind) {` — the one buzzer the Vibration switch governs');
+  else {
+    let depth = 0, i = app.indexOf('{', head);
+    for (const start = i; i < app.length; i++) { if (app[i] === '{') depth++; else if (app[i] === '}' && --depth === 0) { body = app.slice(start, i + 1); break; } }
+    const gate = body.indexOf('DB.prefs.haptics()'), call = body.search(/navigator\.vibrate\s*\(/);
+    if (call < 0) problems.push('buzz() no longer calls navigator.vibrate');
+    else if (gate < 0 || gate > call) problems.push('buzz() vibrates before it asks DB.prefs.haptics() — the Vibration switch would not hold');
+  }
+  for (const f of callers) {
+    const code = f === 'js/app.js' && body ? app.replace(body, '') : uncomment(src[f]);
+    const n = (code.match(/navigator\.vibrate\s*\(/g) || []).length;
+    if (n) problems.push(`${f} calls navigator.vibrate ${n} time(s) outside buzz() — that buzz ignores the Vibration switch; call buzz(kind) instead`);
+  }
+  if (!/\bbuzz\('rest'\)/.test(app)) problems.push("the end of a rest no longer calls buzz('rest') — with the phone face down the beep alone may not reach the lifter");
+  contract(`a script that vibrates has the permission to, and every buzz is the Vibration switch's (${callers.length} caller file(s), android.permission.VIBRATE in the manifest, navigator.vibrate only inside buzz(), after DB.prefs.haptics(); the rest's end through buzz('rest'))`, problems);
 }
 
 // ---------------------------------------------------------------- 77. every reminder channel is wired everywhere

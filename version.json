@@ -1,12 +1,12 @@
 {
   "_comment": "Update manifest. `web` is the latest web build — it MUST equal the ?v=N in index.html on every release (scripts/release.js writes both); js/update.js reads it fresh (no-store) and reloads the entry html so web/CSS/JS updates reach all devices without a reinstall. `apk` only triggers the in-app download banner when apk.build here is GREATER than the versionCode installed on the device. To release a NEW APK: bump android/app/build.gradle versionCode + versionName, `npm run sync`, build, commit the APK to download/THE-VAULT.apk, then set apk.build/apk.version here to the same numbers (scripts/check-contracts.js refuses a mismatch) and push.",
-  "web": 446,
+  "web": 447,
   "apk": {
-    "build": 25,
-    "version": "3.4",
+    "build": 26,
+    "version": "3.5",
     "url": "https://raw.githubusercontent.com/moathdarweesh/vault/main/download/THE-VAULT.apk",
-    "notes_ar": "هويّة التطبيق الجديدة تصل إلى هاتفك: أصبحت أيقونته على الشاشة الرئيسيّة قضيبَ الأثقال بألوان الجمر، ومثلها الأيقونة الموحّدة اللون في أندرويد 13 وما بعده، وأيقونة الإشعارات، وشعار الودجات. وتبدأ شاشة الافتتاح بالشعار نفسه دون وميض. ولم يعد حجم الخطّ في إعدادات الهاتف يكبّر التطبيق؛ لتكبير النصّ استخدم «خطّ أكبر» في إعدادات التطبيق.",
-    "notes_en": "The new identity reaches your phone: the home-screen icon is now the barbell in ember colours, and so are the Android 13+ themed icon, the notification icon and the widgets’ mark. The launch screen opens on the same logo with no flash. Your phone’s font-size setting no longer enlarges the app; to make text bigger, use Larger text in the app’s settings.",
-    "sha256": "ba2356c0c8c5f3796cae7e6bbbe01615eb61637d422a395866df510e1fdcc0fb"
+    "notes_ar": "يهتزّ الهاتف الآن حين تُنهي مجموعةً وحين تنتهي الراحة، ويمكنك إيقافه من «الاهتزاز» في إعدادات التطبيق. ويحمل التطبيق أيضًا نصوص تراخيص خطوطه.",
+    "notes_en": "Your phone now vibrates when you finish a set and when a rest ends; turn it off under Vibration in the app’s settings. The app also carries its fonts’ licence texts.",
+    "sha256": "976e64d4986d13dbbd5dd05b1029118e719d3df22c509e4afa9374cb36fa7357"
   }
 }

@@ -2,6 +2,62 @@
 
 One section per release since v309, newest first, moved verbatim from `CLAUDE.md` in v401 (batch 6 of the 2026-09-25 review; `docs/REVIEW-2026-09-25.md`). `CLAUDE.md` is the guide and the authority for how the app works now. A section here records what one release changed and why, in the words written at the time, so a later section — or the guide — can supersede what an earlier one says.
 
+## v447 + APK 26 / 3.5 — the buzz the Vibration switch promised, under that switch, and the fonts' licences (2026-12-06)
+
+**Why now.** Two native changes were waiting for a build. v417 declared
+`android.permission.VIBRATE` (contract 76): the app buzzes on a set's ✓ in the guided run, on
+a new record saved from the day card or the session sheet, and at the end of a rest, and
+Settings has offered a Vibration switch since v378, but inside the WebView of build 25 and
+earlier `navigator.vibrate` needs a permission the manifest never declared, so the phone stayed
+still. The section below added the fonts' licences as an Android asset. The owner, asked
+whether to build it: «سوي قرارات انت، لا تسألني» (make the decisions yourself, don't ask me);
+so it was built and published the same evening.
+
+**Read back from the binary** (`aapt2 dump badging` / `xmltree`, `apksigner verify`,
+`unzip`, `zipalign -c`), not from the source: `com.moath.thevault` versionCode 26, versionName
+3.5, target SDK 36, min SDK 26; the permission list is build 25's plus
+`android.permission.VIBRATE`; signed with APK Signature Scheme v2 alone, as build 25, by the same
+certificate as builds 24 and 25 (SHA-256 `e9472323…c010b4`, the owner's debug keystore read
+with `keytool` first), so it installs over the current app; not debuggable; `allowBackup=false`;
+the launcher foreground still opens `M2.7,9h0.6a1.2,1.2` (the barbell). Its file list is build
+25's plus the four `assets/licenses/` files, each byte for byte the repo's; `classes.dex`,
+`classes2.dex`, `resources.arsc`, the native bridge, the plugin list and the five fonts are the
+same bytes as in build 25 (no Capacitor or Gradle dependency moved); the only other entries that
+differ are the manifest and the bundled web copy (`assets/public`, v413 → v446), which the shell
+never serves (`server.url` is the live site). 6,928,605 bytes, SHA-256 `976e64d4…36fa7357`
+(`download/THE-VAULT.apk.sha256`, `version.json` → `apk`, contracts 11 and 11b).
+
+**What the review found, and v447.** An independent review (a binary lens and a notes-and-docs
+lens, each finding checked by a skeptic) found the binary clean and two things in what the
+release said. (1) The end of a rest called `navigator.vibrate([200, 100, 200])` itself, outside
+`buzz()`, so with Vibration OFF the phone still buzzed after every rest: in build 25 nobody felt
+it, in build 26 everyone would have. Seen in real Chrome before the fix (switch off → `[[200,
+100,200]]`). The switch is one promise, so the rest's end now goes through `buzz('rest')`,
+with its own longer pattern as before (T3.4: it has to reach a phone lying face down); the rest
+beep still sounds with the switch off, and a locked phone's rest notification follows the
+system's own notification settings, as every notification. Contract 76 now also holds every
+`navigator.vibrate` call to `buzz()`, `buzz()` to asking `DB.prefs.haptics()` first, and the
+rest's end to `buzz('rest')`: 8 in-memory plants, 7 refused by the clause written for them
+(the old rest line back, the switch check removed or moved after the call, the rest's buzz
+removed, another file vibrating, `buzz` renamed, VIBRATE dropped) and a comment naming the call
+in another file left green; the repo's bytes unchanged. (2) The first notes promised a buzz «on
+a new record», which the guided run does not give (its record is shown on the summary, with no
+buzz); the notes now name what holds on every path: a finished set and the end of a rest, and
+where to turn it off. A web release (v447), because the fix is in `js/app.js`; the APK is
+unchanged by it (the shell loads the live site).
+
+**Seen working.** No phone or emulator is reachable from this machine (an ARM64 PC without a
+system image), so the native half is what the binary declares. The page half ran in real
+Chrome on the suites' harness with `navigator.vibrate` recorded, after the fix: Vibration on,
+the ✓ on a guided-run set vibrated once, 12 ms, and the end of a 15 s rest 200-100-200; off,
+neither vibrated; no page error.
+
+**What a user sees.** The in-app banner (`js/update.js`) offers build 26 to every phone on 25
+or older at its next open, with the gist: the phone vibrates when a set is finished and when a
+rest ends, where to turn it off, and that the app carries its fonts' licences.
+
+**The gate.** `npm run verify`: 85 contracts (76 with its new clauses), lint clean, 38 suites passed and none failed (278 s pooled); the APK-only draft before the fix passed the same gate (280 s).
+
 ## 2026-12-06 — every font the repo carries travels with its licence (an Android asset and a contract: no web release)
 
 **What was missing.** The review of the harness's six faces (the next section) found that the
