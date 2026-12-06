@@ -78,6 +78,8 @@ exact, the whole gate passed as it was: no fit case was hiding behind the allowa
 
 **The gate.** `npm run verify`: 84 contracts, lint clean, 38 suites passed and none failed (281 s pooled), run once more after the review's changes.
 
+**After the push (7fbc8aa).** GitHub's run 47662629165 (Google Chrome 158, Playwright 1.65.2): contracts hold, 38 passed · 0 failed (281.8 s). The six faces load on ubuntu as here.
+
 **What still differs from a phone:** a glyph the brand faces do not carry (an emoji) comes from
 the machine's fallback, as on a phone; these are the full fonts, so a glyph the host's subsets
 do not serve is drawn here in the brand face; and the browser build. The fingerprint net
