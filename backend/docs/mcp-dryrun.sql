@@ -1208,9 +1208,11 @@ begin
          + (select count(*) from auth.users u where u.id = a)
       into n;
     res := res || jsonb_build_object('erasure_leaves_nothing', n = 0,
-      'erasure_names_both_tables', (select strpos(p.prosrc, 'delete from public.mcp_inbox where user_id = uid') > 0
-                                       and strpos(p.prosrc, 'delete from public.mcp_connectors where user_id = uid') > 0
-                                      from pg_proc p where p.oid = 'public.delete_own_account()'::regprocedure));
+      -- read as GATE 0 reads it: lower case, every run of white space one space (the body aligns its columns)
+      'erasure_names_both_tables', (select strpos(b.t, 'delete from public.mcp_inbox where user_id = uid') > 0
+                                       and strpos(b.t, 'delete from public.mcp_connectors where user_id = uid') > 0
+                                      from (select regexp_replace(lower(p.prosrc), '\s+', ' ', 'g') as t
+                                              from pg_proc p where p.oid = 'public.delete_own_account()'::regprocedure) b));
   exception when others then
     res := res || jsonb_build_object('_error', step || ' ' || sqlstate || ' ' || case when sqlerrm ~ '^[a-z ]{1,40}$' or sqlerrm like 'permission denied%' then sqlerrm else '(message withheld)' end);
   end;
