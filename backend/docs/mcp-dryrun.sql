@@ -45,6 +45,12 @@ declare
   r         jsonb;
   tpl       text;
 begin
+  -- Only inside the transaction of migration 36: its GATE 0 leaves this setting,
+  -- transaction-local. Sent after a migration that committed, or statement by
+  -- statement, every block below would commit its throwaway rows.
+  if coalesce(current_setting('mcp36.anon_before', true), '') = '' then
+    raise exception 'DRY36 refused: not inside the transaction of migration 36';
+  end if;
   perform set_config('dry36.out', '{}', true);
   perform set_config('request.jwt.claim.sub', '', true);
   -- THROWAWAY accounts, made inside this transaction (the integrator's change,
@@ -60,9 +66,6 @@ begin
             'dry36b-' || second_id || '@example.invalid', '', now(), now(), '{}'::jsonb, '{}'::jsonb);
   insert into public.admins (user_id) values (owner_id);
   select f.status into flag from public.user_flags f where f.user_id = owner_id;
-  res := res || jsonb_build_object('owner_found', owner_id is not null,
-                                   'second_found', second_id is not null,
-                                   'owner_active', flag is null or flag = 'active');
   perform set_config('dry36.owner', coalesce(owner_id, '00000000-0000-0000-0000-000000000000'::uuid)::text, true);
   perform set_config('dry36.second', coalesce(second_id, '00000000-0000-0000-0000-000000000000'::uuid)::text, true);
   perform set_config('dry36.has_second', (second_id is not null)::text, true);
@@ -102,7 +105,6 @@ begin
     tpl := replace(tpl, '@D14@', to_char((dd - 14)::timestamp, 'YYYY-MM-DD'));
     insert into public.vault_data (user_id, data) values (owner_id, tpl::jsonb)
       on conflict (user_id) do update set data = excluded.data;
-    res := res || jsonb_build_object('blob_set', true);
 
     step := 'links';
     perform set_config('request.jwt.claims', json_build_object('sub', owner_id, 'role', 'authenticated')::text, true);
@@ -118,7 +120,8 @@ begin
       'status_both_linked', (r->'links'->'full'->>'linked') = 'true' and (r->'links'->'suggest'->>'linked') = 'true',
       'status_pending_0', (r->>'pending') = '0',
       'status_no_hash', strpos(r::text, 'hash') = 0,
-      'stored_hash_only', not exists (select 1 from public.mcp_connectors c where c.user_id = owner_id and (c.token_hash = tf or c.token_hash = ts)),
+      'stored_hash_is_each_keys_sha256', (select count(*) from public.mcp_connectors c where c.user_id = owner_id
+                                            and c.token_hash = encode(sha256(convert_to(case c.scope when 'full' then tf when 'suggest' then ts end, 'UTF8')), 'hex')) = 2,
       'counters_zero', (select bool_and(c.win_n = 0 and c.day_bytes = 0 and c.used_at is null) from public.mcp_connectors c where c.user_id = owner_id));
   exception when others then
     res := res || jsonb_build_object('_error', step || ' ' || sqlstate || ' ' || case when sqlerrm ~ '^[a-z ]{1,40}$' or sqlerrm like 'permission denied%' then sqlerrm else '(message withheld)' end);
@@ -393,6 +396,22 @@ begin
         ('food.add', jsonb_build_object('items', jsonb_build_array(jsonb_build_object('name', 'ab' || chr(917601) || 'cd', 'calories', 1))), 'items[0].name'),
         ('food.add', jsonb_build_object('items', jsonb_build_array(jsonb_build_object('name', 'ab' || chr(917631) || 'cd', 'calories', 1))), 'items[0].name'),
         ('food.add', jsonb_build_object('items', jsonb_build_array(jsonb_build_object('name', 'ab' || chr(917760) || 'cd', 'calories', 1))), 'items[0].name'),
+        ('food.add', jsonb_build_object('items', jsonb_build_array(jsonb_build_object('name', 'ab' || chr(173) || 'cd', 'calories', 1))), 'items[0].name'),
+        ('food.add', jsonb_build_object('items', jsonb_build_array(jsonb_build_object('name', 'ab' || chr(847) || 'cd', 'calories', 1))), 'items[0].name'),
+        ('food.add', jsonb_build_object('items', jsonb_build_array(jsonb_build_object('name', 'ab' || chr(4447) || 'cd', 'calories', 1))), 'items[0].name'),
+        ('food.add', jsonb_build_object('items', jsonb_build_array(jsonb_build_object('name', 'ab' || chr(6068) || 'cd', 'calories', 1))), 'items[0].name'),
+        ('food.add', jsonb_build_object('items', jsonb_build_array(jsonb_build_object('name', 'ab' || chr(6155) || 'cd', 'calories', 1))), 'items[0].name'),
+        ('food.add', jsonb_build_object('items', jsonb_build_array(jsonb_build_object('name', 'ab' || chr(8293) || 'cd', 'calories', 1))), 'items[0].name'),
+        ('food.add', jsonb_build_object('items', jsonb_build_array(jsonb_build_object('name', 'ab' || chr(8298) || 'cd', 'calories', 1))), 'items[0].name'),
+        ('food.add', jsonb_build_object('items', jsonb_build_array(jsonb_build_object('name', 'ab' || chr(12644) || 'cd', 'calories', 1))), 'items[0].name'),
+        ('food.add', jsonb_build_object('items', jsonb_build_array(jsonb_build_object('name', 'ab' || chr(65024) || 'cd', 'calories', 1))), 'items[0].name'),
+        ('food.add', jsonb_build_object('items', jsonb_build_array(jsonb_build_object('name', 'ab' || chr(65440) || 'cd', 'calories', 1))), 'items[0].name'),
+        ('food.add', jsonb_build_object('items', jsonb_build_array(jsonb_build_object('name', 'ab' || chr(65520) || 'cd', 'calories', 1))), 'items[0].name'),
+        ('food.add', jsonb_build_object('items', jsonb_build_array(jsonb_build_object('name', 'ab' || chr(65529) || 'cd', 'calories', 1))), 'items[0].name'),
+        ('food.add', jsonb_build_object('items', jsonb_build_array(jsonb_build_object('name', 'ab' || chr(113824) || 'cd', 'calories', 1))), 'items[0].name'),
+        ('food.add', jsonb_build_object('items', jsonb_build_array(jsonb_build_object('name', 'ab' || chr(119155) || 'cd', 'calories', 1))), 'items[0].name'),
+        ('food.add', jsonb_build_object('items', jsonb_build_array(jsonb_build_object('name', 'ab' || chr(917632) || 'cd', 'calories', 1))), 'items[0].name'),
+        ('food.add', jsonb_build_object('items', jsonb_build_array(jsonb_build_object('name', 'ab' || chr(921599) || 'cd', 'calories', 1))), 'items[0].name'),
         ('food.add', '{"items": [{"name": "ok", "calories": 1}, {"name": "", "calories": 1}]}'::jsonb, 'items[1].name'),
         ('food.add', '{"items": [{"name": "x", "calories": 5001}]}'::jsonb, 'items[0].calories'),
         ('food.add', '{"items": [{"name": "x", "calories": -1}]}'::jsonb, 'items[0].calories'),
@@ -737,8 +756,8 @@ begin
     set local role anon;
     r := public.mcp_read(tf, array['day'], null, null, null, null);
     reset role;
-    res := res || jsonb_build_object('daily_limit_when_answer_does_not_fit', r = '{"error": "daily limit"}'::jsonb,
-                                     'unfit_answer_not_charged', (select c.day_bytes from public.mcp_connectors c where c.user_id = owner_id and c.scope = 'full') = 20971520 - 10);
+    res := res || jsonb_build_object('daily_limit_with_ten_bytes_left', r = '{"error": "daily limit"}'::jsonb,
+                                     'ten_bytes_left_not_charged', (select c.day_bytes from public.mcp_connectors c where c.user_id = owner_id and c.scope = 'full') = 20971520 - 10);
     -- the budget is asked BEFORE the read: exactly one full answer left still reads; one byte less is refused,
     -- though this small answer would have fitted (the old rule answered it, and read the blob on every refusal)
     step := 'one_answer_left';
@@ -867,7 +886,7 @@ begin
   perform set_config('dry36.out', (current_setting('dry36.out')::jsonb || jsonb_build_object('s9_blocked', res))::text, true);
 end $$;
 
--- ── S10. a second existing account: refused, then (made admin) isolated ─────
+-- ── S10. a second account: refused, then (made admin) isolated ─────
 do $$
 declare
   owner_id  uuid := coalesce(nullif(current_setting('dry36.owner', true), ''), '00000000-0000-0000-0000-000000000000')::uuid;
@@ -943,6 +962,11 @@ begin
     r := public.mcp_read(tx, array['pending'], null, null, null, null);
     res := res || jsonb_build_object('second_read_no_owner_pending', (r->'data'->'pending') = '[]'::jsonb
                                      and strpos(r::text, 'SECRET') = 0 and strpos(r::text, own_q) = 0);
+    -- the blob itself: the second account has none; the owner's, read the same way, holds exercises and today's water
+    r := public.mcp_read(tx, array['exercises','water'], null, null, null, null);
+    res := res || jsonb_build_object('second_read_no_owner_blob', (r->'data'->'exercises') = '[]'::jsonb and (r->'data'->'water') = '{}'::jsonb);
+    r := public.mcp_read(tf, array['exercises','water'], null, null, null, null);
+    res := res || jsonb_build_object('owner_blob_was_there_to_leak', jsonb_array_length(r->'data'->'exercises') > 0 and (r->'data'->'water') <> '{}'::jsonb);
     r := public.mcp_enqueue(tx, 'water.add', '{"ml": 250}'::jsonb);
     reset role;
     x_q := r->'data'->>'id';
@@ -953,6 +977,9 @@ begin
     r := public.inbox_pull('dry36-device-a', 'Asia/Riyadh');
     reset role;
     res := res || jsonb_build_object('owner_pull_not_the_seconds', strpos(r::text, x_q) = 0);
+    -- the owner's rows are claimable again (their lease has ended), so only the account filter keeps them from device-x
+    update public.mcp_inbox i set claimed_until = now() - interval '1 second' where i.user_id = owner_id;
+    res := res || jsonb_build_object('owner_rows_claimable_again', exists (select 1 from public.mcp_inbox i where i.user_id = owner_id and i.claimed_until < now()));
     perform set_config('request.jwt.claims', json_build_object('sub', second_id, 'role', 'authenticated')::text, true);
     set local role authenticated;
     r := public.inbox_pull('dry36-device-x', 'Asia/Riyadh');
@@ -1017,6 +1044,7 @@ begin
     res := res || jsonb_build_object('full_survives_suggest_revoke', r ? 'data');
     r := public.mcp_enqueue(tf2, 'water.add', '{"ml": 250}'::jsonb);
     reset role;
+    res := res || jsonb_build_object('inbox_holds_a_row_before_the_revoke', exists (select 1 from public.mcp_inbox i where i.user_id = owner_id));
 
     step := 'revoke_full';
     perform set_config('request.jwt.claims', json_build_object('sub', owner_id, 'role', 'authenticated')::text, true);
@@ -1179,11 +1207,104 @@ begin
          + (select count(*) from public.mcp_inbox i where i.user_id = a)
          + (select count(*) from auth.users u where u.id = a)
       into n;
-    res := res || jsonb_build_object('erasure_leaves_nothing', n = 0);
+    res := res || jsonb_build_object('erasure_leaves_nothing', n = 0,
+      'erasure_names_both_tables', (select strpos(p.prosrc, 'delete from public.mcp_inbox where user_id = uid') > 0
+                                       and strpos(p.prosrc, 'delete from public.mcp_connectors where user_id = uid') > 0
+                                      from pg_proc p where p.oid = 'public.delete_own_account()'::regprocedure));
   exception when others then
     res := res || jsonb_build_object('_error', step || ' ' || sqlstate || ' ' || case when sqlerrm ~ '^[a-z ]{1,40}$' or sqlerrm like 'permission denied%' then sqlerrm else '(message withheld)' end);
   end;
   perform set_config('dry36.out', (current_setting('dry36.out')::jsonb || jsonb_build_object('s13_erasure', res))::text, true);
+end $$;
+
+-- ── S15. the rest of the matrix, on a THROWAWAY account of its own: the two
+-- branches of the duplicate rule that ACCEPT, a refusal's charge, a pending
+-- count above zero, the names the class must still accept, a suggest link reading ──
+do $$
+declare
+  b    uuid := gen_random_uuid();
+  tb   text := 'fit_' || translate(rtrim(encode(sha256(convert_to(gen_random_uuid()::text, 'UTF8')), 'base64'), '='), '+/', '-_');
+  tsb  text := 'fit_' || translate(rtrim(encode(sha256(convert_to(gen_random_uuid()::text, 'UTF8')), 'base64'), '='), '+/', '-_');
+  res  jsonb := '{}'::jsonb;
+  step text := 'start';
+  r    jsonb;
+  id1  text;
+  id3  text;
+  id4  text;
+  w0   integer;
+  w1   integer;
+begin
+  begin
+    step := 'account';
+    insert into auth.users (id, instance_id, aud, role, email, encrypted_password,
+                            created_at, updated_at, raw_app_meta_data, raw_user_meta_data)
+      values (b, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated',
+              'dry36c-' || b || '@example.invalid', '', now(), now(), '{}'::jsonb, '{}'::jsonb);
+    insert into public.admins (user_id) values (b);
+    insert into public.vault_data (user_id, data) values (b, '{"water": {}}'::jsonb);
+    perform set_config('request.jwt.claims', json_build_object('sub', b, 'role', 'authenticated')::text, true);
+    set local role authenticated;
+    r := public.connector_create('full', encode(sha256(convert_to(tb, 'UTF8')), 'hex'), 'Asia/Riyadh');
+    r := public.connector_create('suggest', encode(sha256(convert_to(tsb, 'UTF8')), 'hex'), 'Asia/Riyadh');
+    reset role;
+
+    step := 'duplicate';
+    perform set_config('request.jwt.claims', '{"role": "anon"}', true);
+    set local role anon;
+    r := public.mcp_enqueue(tb, 'water.add', '{"ml": 333}'::jsonb);
+    reset role;
+    id1 := r->'data'->>'id';
+    select c.win_n into w0 from public.mcp_connectors c where c.user_id = b and c.scope = 'full';
+    set local role anon;
+    r := public.mcp_enqueue(tb, 'water.add', '{"ml": 333}'::jsonb);
+    reset role;
+    select c.win_n into w1 from public.mcp_connectors c where c.user_id = b and c.scope = 'full';
+    res := res || jsonb_build_object('first_queued', id1 is not null,
+                                     'twin_inside_10_minutes_is_duplicate', (r->>'error') = 'duplicate' and (r->>'id') = id1,
+                                     'duplicate_refusal_charged_once', w1 = w0 + 1);
+    -- the twin is older than 10 minutes: the same record is taken again
+    update public.mcp_inbox i set created_at = now() - interval '11 minutes' where i.id::text = id1;
+    set local role anon;
+    r := public.mcp_enqueue(tb, 'water.add', '{"ml": 333}'::jsonb);
+    reset role;
+    id3 := r->'data'->>'id';
+    res := res || jsonb_build_object('twin_older_than_10_minutes_is_queued', (r->'data'->>'status') = 'queued' and id3 is distinct from id1);
+    -- the fresh twin is settled (the app applied it): the same record is taken again
+    update public.vault_data vd
+       set data = jsonb_set(vd.data, '{inbox}', jsonb_build_object('applied', jsonb_build_array(jsonb_build_object('id', id3, 'at', to_jsonb(now()), 'o', 'applied'))))
+     where vd.user_id = b;
+    set local role anon;
+    r := public.mcp_enqueue(tb, 'water.add', '{"ml": 333}'::jsonb);
+    reset role;
+    id4 := r->'data'->>'id';
+    res := res || jsonb_build_object('twin_already_applied_is_queued', (r->'data'->>'status') = 'queued' and id4 is distinct from id3);
+
+    step := 'pending';
+    perform set_config('request.jwt.claims', json_build_object('sub', b, 'role', 'authenticated')::text, true);
+    set local role authenticated;
+    r := public.connector_status();
+    reset role;
+    res := res || jsonb_build_object('status_counts_the_two_still_waiting', (r->>'pending') = '2');
+
+    step := 'names';
+    perform set_config('request.jwt.claims', '{"role": "anon"}', true);
+    set local role anon;
+    r := public.mcp_enqueue(tb, 'food.add', jsonb_build_object('items', jsonb_build_array(
+           jsonb_build_object('name', chr(1605) || chr(1740) || chr(8204) || chr(1582), 'calories', 1),
+           jsonb_build_object('name', chr(128104) || chr(8205) || chr(128105), 'calories', 1),
+           jsonb_build_object('name', chr(10084) || chr(65039) || ' ' || chr(9986) || chr(65038), 'calories', 1))));
+    reset role;
+    res := res || jsonb_build_object('names_with_the_joiners_and_the_emoji_selectors_accepted', (r->'data'->>'status') = 'queued');
+
+    step := 'suggest';
+    set local role anon;
+    r := public.mcp_read(tsb, array['water','pending'], null, null, null, null);
+    reset role;
+    res := res || jsonb_build_object('suggest_link_reads', r ? 'data' and jsonb_array_length(r->'data'->'pending') = 3);
+  exception when others then
+    res := res || jsonb_build_object('_error', step || ' ' || sqlstate || ' ' || case when sqlerrm ~ '^[a-z ]{1,40}$' or sqlerrm like 'permission denied%' then sqlerrm else '(message withheld)' end);
+  end;
+  perform set_config('dry36.out', (current_setting('dry36.out')::jsonb || jsonb_build_object('s15_rest', res))::text, true);
 end $$;
 
 -- ── S14. timing: a ~4.8 MB blob, every part over 31 days, anon's 3 s ────────
@@ -1288,9 +1409,13 @@ begin
   perform set_config('dry36.out', (current_setting('dry36.out')::jsonb || jsonb_build_object('s14_timing_setup', res))::text, true);
 end $$;
 
--- Each timed call is its OWN top-level statement: statement_timeout is armed
--- per top-level statement, so each gets the full 3 s anon gets from PostgREST.
--- A cancel (57014) is caught by name (`others` does not catch it).
+-- Each timed call is its own DO. Sent as plain top-level statements, the line
+-- below arms 3 s for each of them, anon's limit through PostgREST, and a cancel
+-- (57014) is caught by name. Run through a wrapper that EXECUTEs this file (the
+-- path taken on 2026-12-20), the whole file is ONE statement and the line arms
+-- nothing: there the 3 s is MEASURED by the clock (under_3s), never enforced.
+-- The first read follows the UPDATE that wrote the blob, so its pages are in
+-- memory: a read from cold disk is not measured here.
 set local statement_timeout = '3s';
 
 do $$
@@ -1313,8 +1438,10 @@ begin
                               'answer_bytes', octet_length(r::text), 'no_custom_image', strpos(r::text, 'customImage') = 0);
   exception when query_canceled then
     res := jsonb_build_object('ms', round(extract(epoch from clock_timestamp() - t0) * 1000), 'under_3s', false, 'outcome', 'statement timeout');
+  when others then
+    res := jsonb_build_object('under_3s', null, 'outcome', 'error ' || sqlstate);
   end;
-  perform set_config('dry36.out', (current_setting('dry36.out')::jsonb || jsonb_build_object('t1_read_all_cold', res))::text, true);
+  perform set_config('dry36.out', (current_setting('dry36.out')::jsonb || jsonb_build_object('t1_read_all_first', res))::text, true);
 end $$;
 
 do $$
@@ -1336,6 +1463,8 @@ begin
     res := jsonb_build_object('ms', round(ms), 'under_3s', ms < 3000, 'outcome', coalesce(r->>'error', 'data'), 'answered', r ? 'data');
   exception when query_canceled then
     res := jsonb_build_object('ms', round(extract(epoch from clock_timestamp() - t0) * 1000), 'under_3s', false, 'outcome', 'statement timeout');
+  when others then
+    res := jsonb_build_object('under_3s', null, 'outcome', 'error ' || sqlstate);
   end;
   perform set_config('dry36.out', (current_setting('dry36.out')::jsonb || jsonb_build_object('t2_read_all_warm', res))::text, true);
 end $$;
@@ -1359,6 +1488,8 @@ begin
                               'records_20', jsonb_array_length(r->'data'->'records') = 20);
   exception when query_canceled then
     res := jsonb_build_object('ms', round(extract(epoch from clock_timestamp() - t0) * 1000), 'under_3s', false, 'outcome', 'statement timeout');
+  when others then
+    res := jsonb_build_object('under_3s', null, 'outcome', 'error ' || sqlstate);
   end;
   perform set_config('dry36.out', (current_setting('dry36.out')::jsonb || jsonb_build_object('t3_status_20', res))::text, true);
 end $$;
@@ -1382,6 +1513,8 @@ begin
                               'duplicate_found_in_big_ledger', (r->>'error') = 'duplicate');
   exception when query_canceled then
     res := jsonb_build_object('ms', round(extract(epoch from clock_timestamp() - t0) * 1000), 'under_3s', false, 'outcome', 'statement timeout');
+  when others then
+    res := jsonb_build_object('under_3s', null, 'outcome', 'error ' || sqlstate);
   end;
   perform set_config('dry36.out', (current_setting('dry36.out')::jsonb || jsonb_build_object('t4_enqueue_duplicate', res))::text, true);
 end $$;

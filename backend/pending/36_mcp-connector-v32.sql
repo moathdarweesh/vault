@@ -14,8 +14,9 @@
 -- ONE TRANSACTION, idempotent, lock_timeout 5 s (nothing applied if it aborts;
 -- re-run it). GATE 0 runs before any DDL; every VERIFY block runs before the
 -- COMMIT, so the file applies whole with every probe passing, or not at all.
--- The two foreign keys take SHARE ROW EXCLUSIVE on auth.users for an instant:
--- a sign-in landing mid-run waits for the COMMIT.
+-- The two foreign keys take SHARE ROW EXCLUSIVE on auth.users and hold it to
+-- the COMMIT (the whole file ran in 0.7 s on 2026-12-20): a sign-in landing
+-- mid-run waits for it.
 --
 -- ── WHAT IT CHANGES, AND WHY ───────────────────────────────────────────────
 -- 1. public.mcp_connectors — one row per (account, scope). 'full' = the
@@ -801,11 +802,14 @@ grant execute on function public.mcp_read(text, text[], date, date, text, text) 
 -- Every figure is a JSON number written in at most 16 characters, compared as
 -- numeric; the date defaults to today in the link's zone and must lie in
 -- [today - 14, today]; a text matching the ONE refused-character class (C0,
--- DEL and C1 controls, U+061C, U+200B, U+200E, U+200F, U+202A-U+202E,
--- U+2060-U+2064, U+2066-U+2069, U+2028, U+2029, U+FEFF, U+FFFD, and the two
--- invisible ranges a model reads and a person cannot see, the tag characters
--- U+E0000-U+E007F and the variation selectors U+E0100-U+E01EF; U+200C and
--- U+200D stay allowed, Arabic script and emoji need them — written below as escapes, never as the
+-- DEL and C1 controls, U+2028, U+2029, U+FFFD, the interlinear marks
+-- U+FFF9-U+FFFB, and EVERY code point Unicode draws as nothing, its
+-- default-ignorable set, which a model reads and a person cannot see: U+00AD,
+-- U+034F, U+061C, U+115F, U+1160, U+17B4, U+17B5, U+180B-U+180F, U+200B,
+-- U+200E, U+200F, U+202A-U+202E, U+2060-U+206F, U+3164, U+FE00-U+FE0D,
+-- U+FEFF, U+FFA0, U+FFF0-U+FFF8, U+1BCA0-U+1BCA3, U+1D173-U+1D17A and all of
+-- U+E0000-U+E0FFF. Four of that set stay allowed, because writing needs them:
+-- U+200C and U+200D (Arabic script, emoji), U+FE0E and U+FE0F (an emoji's form) — written below as escapes, never as the
 -- characters; the Worker's output cleaner and DB.inbox spell the same class)
 -- is refused, never stripped. The row stores the NORMALISED payload (date
 -- filled, macros defaulted, the name trimmed, repeat stripped), so the
@@ -825,7 +829,7 @@ declare
   size_max    constant integer := 4096;     -- bytes of payload text
   items_max   constant integer := 10;
   name_max    constant integer := 80;       -- UTF-16 units, the app's measure
-  refused     constant text    := '[\u0000-\u001F\u007F-\u009F\u061C\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\u2028\u2029\uFEFF\uFFFD\U000E0000-\U000E007F\U000E0100-\U000E01EF]';
+  refused     constant text    := '[\u0000-\u001F\u007F-\u009F\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B\u200E\u200F\u2028-\u202E\u2060-\u206F\u3164\uFE00-\uFE0D\uFEFF\uFFA0\uFFF0-\uFFFB\uFFFD\U0001BCA0-\U0001BCA3\U0001D173-\U0001D17A\U000E0000-\U000E0FFF]';
   t_now   timestamptz := pg_catalog.now();
   a       jsonb;
   v_uid   uuid;
