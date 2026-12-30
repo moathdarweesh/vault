@@ -2,6 +2,44 @@
 
 One section per release since v309, newest first, moved verbatim from `CLAUDE.md` in v401 (batch 6 of the 2026-09-25 review; `docs/REVIEW-2026-09-25.md`). `CLAUDE.md` is the guide and the authority for how the app works now. A section here records what one release changed and why, in the words written at the time, so a later section — or the guide — can supersede what an earlier one says.
 
+## v448 — the Claude connector: Claude reads the account, and records through the app (2026-12-30)
+
+**Why.** The owner: «بدي اعمل ام سي بي للتطبيق هاد», and then that Claude be the main operator
+of his apps. A connector that only reads is half of that; one that writes the blob from a
+server breaks the app's first law (the phone is the source of truth, the cloud a copy). So
+Claude's records are operations the app itself applies.
+
+**What shipped.**
+- A second Worker, `backend/mcp/` (`fitness-mcp`): a remote MCP server at `/mcp`, POST only,
+  bearer key, no secret of its own. Ten tools: seven reads (status, a day, a week, the plan,
+  the exercises, one exercise's history, the log status) and three records (food, water,
+  weight). Deployed 2026-12-30, before this release was pushed (the version id is in `backend/README.md`).
+- Migration `36_mcp-connector-v32.sql` (applied 2026-12-30, through the claude.ai Supabase connector, the database fetching the pushed file by commit and sha256): `mcp_connectors` and
+  `mcp_inbox` with RLS on and no policy, three anon functions that answer `{"error": code}`
+  and open with `mcp_auth`, four functions for the signed-in app, `delete_own_account()`
+  extended. 300 calls an hour and 20 MB of reads a day per link; 40 records in 24 hours and 50
+  waiting at most.
+- The app: Settings «ربط Claude» (two links: conversations, and read-only for scheduled
+  runs; the key is made on the phone and shown once), the inbox drain after a sync, one notice
+  with Undo, the privacy page's paragraph.
+- Contract 86, and four suites (`test-mcp.js`, `test-inbox.js`, `test-inbox-drain-ui.js`,
+  `test-connector-ui.js`).
+
+**How it was proved.** Two design reviews before a line was written and two code reviews after;
+the second read the drain for an operation applied twice or lost and found no way. The contract
+was attacked by a separate agent (83 attempts): 24 of its 36 misses were closed, the 12 left
+are named in the contract. 232 in-memory plants run against it; the migration was dry-run three
+times on the live project inside a transaction that was rolled back, fetched by the database
+itself by commit and sha256.
+
+**Defaults taken, his to change.** A record only adds. A new conversations key discards the
+records still waiting. The link survives a sign-out. Invisible and control characters are
+refused in every text. A weigh-in for a day that already has one is not recorded.
+
+**Not done here.** A phone was not in the loop: the first real call from Claude is the
+owner's (make a key in Settings, add the connector in Claude). The limits accepted are §9 of
+`backend/docs/MCP-DESIGN.md`.
+
 ## v447 + APK 26 / 3.5 — the buzz the Vibration switch promised, under that switch, and the fonts' licences (2026-12-06)
 
 **Why now.** Two native changes were waiting for a build. v417 declared

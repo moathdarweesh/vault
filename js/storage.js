@@ -469,6 +469,10 @@ function defaultState() {
     // object). last = the last day settled; '' = never, so tracking starts at
     // the first settle and nothing is backfilled for an existing user.
     skips: { last: '', days: {} },
+    // The Claude connector's ledger (DB.inbox): which queued operations this
+    // blob applied, refused or undone. Top level, never a field of plan; not in
+    // hasUserData() (a ledger is not content); resetAll carries it over.
+    inbox: { applied: [] },
   };
 }
 
@@ -729,6 +733,39 @@ function cleanSkips(v) {
   return { ...src, last: typeof src.last === 'string' && ISO_DAY_RE.test(src.last) ? src.last : '', days };
 }
 
+// THE CLAUDE CONNECTOR'S LEDGER (DB.inbox, backend/docs/MCP-DESIGN.md §5):
+// which queued operations this blob has applied, refused or undone, as
+// {id, at, o, c?} — at = the operation's server created_at, o the outcome, c a
+// refusal code. SHAPE only, the cleanSkips discipline: an entry is a record
+// with an entityIdSafe id; an unknown outcome is kept as 'refused' (so it is
+// never applied); a code that is not a short string is dropped; a repeated id
+// keeps its first entry; the newest INBOX_LEDGER_MAX by order are kept.
+// Unknown fields ride through and the order is left as it was, so a load that
+// changes nothing writes nothing. Normalised, never refused: one malformed
+// entry is not worth refusing a pull. Declared above "let STATE = …loadState()"
+// for the reason at HC_REFUSED_DAYS.
+const INBOX_LEDGER_MAX = 500;
+// trim() never drops an entry younger than this by the device's own clock: the
+// server offers nothing older than 7 days, so a day more is always safe to keep.
+const INBOX_KEEP_MIN_MS = 8 * 86400000;
+const INBOX_OUTCOMES = ['applied', 'refused', 'undone'];
+function cleanInbox(v) {
+  const src = v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+  const raw = Array.isArray(src.applied) ? src.applied : [];
+  const seen = new Set();
+  const applied = [];
+  for (const e of raw) {
+    if (!e || typeof e !== 'object' || Array.isArray(e) || !entityIdSafe(e.id) || seen.has(e.id)) continue;
+    seen.add(e.id);
+    const out = { ...e };
+    if (INBOX_OUTCOMES.indexOf(out.o) === -1) out.o = 'refused';
+    if (typeof out.at !== 'string' || out.at.length > 40) out.at = '';
+    if ('c' in out && !(typeof out.c === 'string' && out.c.length <= 40)) delete out.c;
+    applied.push(out);
+  }
+  return { ...src, applied: applied.slice(-INBOX_LEDGER_MAX) };
+}
+
 
 function loadState() {
   SCHEMA_TOO_NEW = false;
@@ -774,6 +811,7 @@ function loadState() {
     parsed.foodLogs = parsed.foodLogs || {};
     parsed.water = parsed.water || {};
     parsed.skips = parsed.skips || { last: '', days: {} };   // v418 — an older blob is backfilled silently
+    parsed.inbox = parsed.inbox || { applied: [] };          // the connector's ledger — backfilled silently too
     // SHAPE, not just presence. A pulled or imported blob with `sleep: {}` used
     // to pass validation (present) and throw at the first `[...STATE.sleep]`;
     // a session without `sets`, or with reps typed as '8x', broke Home and the
@@ -786,7 +824,7 @@ function loadState() {
     for (const k of ['exercises', 'sessions', 'cardio', 'cardioTypes', 'cardioPlan', 'foods', 'sleep', 'supplements', 'mealBundles', 'recipes', 'bodyweight', 'shoppingLists']) {
       if (k in parsed && !Array.isArray(parsed[k])) { parsed[k] = []; normChanged = true; }
     }
-    for (const k of ['supplementLogs', 'foodLogs', 'water', 'skips']) {
+    for (const k of ['supplementLogs', 'foodLogs', 'water', 'skips', 'inbox']) {
       if (!parsed[k] || typeof parsed[k] !== 'object' || Array.isArray(parsed[k])) { parsed[k] = {}; normChanged = true; }
     }
     const sessionsBefore = JSON.stringify(parsed.sessions);
@@ -832,6 +870,11 @@ function loadState() {
     const skipsBefore = JSON.stringify(parsed.skips);
     parsed.skips = cleanSkips(parsed.skips);
     if (JSON.stringify(parsed.skips) !== skipsBefore) normChanged = true;
+    // The connector's ledger, the same way (cleanInbox): normalised, and the
+    // blob persisted only when that changed something.
+    const inboxBefore = JSON.stringify(parsed.inbox);
+    parsed.inbox = cleanInbox(parsed.inbox);
+    if (JSON.stringify(parsed.inbox) !== inboxBefore) normChanged = true;
     // Scheduled-cardio ROWS, normalised like sessions. A row without a usable id
     // is DROPPED rather than repaired: the id is the join key the Home tick writes
     // into the cardio log as planId, and `undefined === undefined` would let one
@@ -2072,6 +2115,289 @@ const DB = {
     },
   },
 
+  // ----- The Claude connector's inbox (backend/docs/MCP-DESIGN.md §5) -----
+  // Claude never writes the blob: it queues OPERATIONS on the server, and the
+  // signed-in app applies them here. STATE.inbox.applied is the LEDGER, and its
+  // CLOUD copy is the truth the server reads («applied», «refused», «undone»;
+  // anything else is still queued). So the effect and its entry always travel
+  // in ONE save(), and a whole-blob replacement carries both or drops both: a
+  // dropped operation is simply offered again. resetAll keeps the ledger (a
+  // rebuild of the SAME blob); a pull, the conflict dialog, a restore or an
+  // adopted window take the incoming blob's ledger as it is, never a merge.
+  // EVERY RECORD ADDS, NONE OVERWRITES: a food row is a new row, water adds to
+  // the day, and a weigh-in is written only for a day that has none — nothing
+  // Claude sends can replace or lower what the owner entered.
+  inbox: {
+    MAX: INBOX_LEDGER_MAX,
+    // THE ONE refused-character class (backend/docs/MCP-DESIGN.md §3), spelled as ESCAPES, as in the
+    // SQL and the Worker's output cleaner: C0, DEL and C1 controls, the
+    // line/paragraph separators, U+FFFD, the interlinear marks, and EVERY code
+    // point Unicode draws as nothing (its default-ignorable set: the bidi
+    // controls, the BOM, the fillers, the variation selectors, the tag plane),
+    // which a model reads and a person cannot see. Four of that set stay
+    // allowed, because writing needs them: U+200C and U+200D (Arabic script,
+    // emoji), U+FE0E and U+FE0F (an emoji's form).
+    BAD_TEXT: /[\u0000-\u001F\u007F-\u009F\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B\u200E\u200F\u2028-\u202E\u2060-\u206F\u3164\uFE00-\uFE0D\uFEFF\uFFA0\uFFF0-\uFFFB\uFFFD\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0000}-\u{E0FFF}]/u,
+    // Which operations an Undo token takes back, newest last (memory only, like
+    // the undo stack itself): applyConvenienceUndo is handed a token alone —
+    // from the notice or from «آخر التعديلات» — and asks here for the ids it
+    // flips with markUndone() once DB.undo.apply() has answered ok.
+    _undo: [],
+    // The operations this page applied as NO-OPS (a weigh-in equal to the one
+    // the day holds; food rows already in the day by operationId): their
+    // «applied» stands after an Undo, because what they name is still in the
+    // data and was never theirs to take back. Memory only, as _undo is.
+    _noop: new Set(),
+    // Healed in memory, never written: loadState has already shaped every
+    // STATE that came through a door; this covers one built any other way.
+    _l() {
+      const s = STATE.inbox;
+      if (!s || typeof s !== 'object' || Array.isArray(s) || !Array.isArray(s.applied)) STATE.inbox = cleanInbox(s);
+      return STATE.inbox;
+    },
+    _entry(id) {
+      if (!entityIdSafe(id)) return null;
+      return this._l().applied.find((e) => !!e && e.id === id) || null;
+    },
+    // Another window wrote since this one last read or wrote: the changeSlice test.
+    _stale() {
+      try { return localStorage.getItem(STORAGE_KEY) !== lastStoreBytes; } catch (_) { return true; }
+    },
+    has(id) { return !!this._entry(id); },
+    outcomeOf(id) { const e = this._entry(id); return e ? e.o : null; },
+    idsForUndo(token) {
+      const u = this._undo.find((x) => x.token === token);
+      return u ? u.ids.slice() : [];
+    },
+    // Drops the entries older than the server's keep_after (nothing older than
+    // 7 days is ever offered again, and keep_after is 10 days back, by the
+    // SERVER's clock), then keeps the newest MAX. Housekeeping any device would
+    // re-derive, so saveLocal(); never over another window's write, never while
+    // READ-ONLY. An entry whose stamp cannot be read is kept: its age is unknown.
+    // …and never an entry younger than INBOX_KEEP_MIN_MS by THIS device's clock,
+    // whatever the server says: a wrong keep_after must not bring an applied or
+    // an undone record back. An unreadable keep_after still drops nothing by age.
+    trim(keepAfter) {
+      const floor = Math.min(Date.parse(keepAfter), Date.now() - INBOX_KEEP_MIN_MS);
+      const L = this._l();
+      const keep = L.applied.filter((e) => {
+        const t = Date.parse(e && e.at);
+        return !(Number.isFinite(floor) && Number.isFinite(t) && t < floor);
+      }).slice(-INBOX_LEDGER_MAX);
+      const dropped = L.applied.length - keep.length;
+      if (!dropped || STATE_LOAD_FAILED || this._stale()) return 0;
+      const prev = L.applied;
+      L.applied = keep;
+      if (!saveLocal().ok) { L.applied = prev; return 0; }
+      return dropped;
+    },
+    // After the house Undo restored an inbox_applied slice: those entries say
+    // «undone» from now on, and an undone operation is never applied again.
+    // Only an «applied» entry flips; a refused one stays refused, and a no-op
+    // (_noop) stays applied whoever passes its id.
+    markUndone(ids) {
+      const want = new Set((Array.isArray(ids) ? ids : [ids]).filter((id) => entityIdSafe(id) && !this._noop.has(id)));
+      const flip = this._l().applied.filter((e) => !!e && want.has(e.id) && e.o === 'applied');
+      if (!flip.length) return { ok: true, changed: false };
+      if (this._stale()) return { ok: false, code: 'STALE' };
+      for (const e of flip) e.o = 'undone';
+      const r = save();
+      if (!r.ok) { for (const e of flip) e.o = 'applied'; return r; }
+      return { ok: true, changed: true };
+    },
+    // The store passes to ANOTHER account with nothing of the user's in it
+    // (cloud.js guardForeignBlob, «nothing to protect»: a Reset kept this
+    // ledger, then a logout that could not upload kept the store). The ledger
+    // is the previous account's, not content, and the next account's first
+    // push would carry it into its own row. Housekeeping (saveLocal): a pull
+    // replaces the blob anyway, and a first push uploads what is stored. Never
+    // over another window's write, never while READ-ONLY. Answers whether it
+    // dropped anything.
+    drop() {
+      const L = this._l();
+      if (!L.applied.length || STATE_LOAD_FAILED || this._stale()) return false;
+      const prev = L.applied;
+      L.applied = [];
+      if (!saveLocal().ok) { L.applied = prev; return false; }
+      this._undo.length = 0;
+      this._noop.clear();
+      return true;
+    },
+    // ONE operation, read as untrusted data against the batch's projection.
+    // Answers {code} (a refusal, ledgered), {retry: true} (a day in this
+    // device's future: this operation is skipped, neither written nor
+    // ledgered), {noop: true} (applied, nothing to add), or the effect to add.
+    // Exact key sets at both levels.
+    _check(op, latest, proj) {
+      const KINDS = { 'food.add': ['date', 'items'], 'water.add': ['date', 'ml'], 'weight.set': ['date', 'kg'] };
+      if (typeof op.op !== 'string') return { code: 'bad_op' };
+      const need = Object.prototype.hasOwnProperty.call(KINDS, op.op) ? KINDS[op.op] : null;
+      if (!need) return { code: 'unknown_op' };
+      const p = op.payload;
+      if (!p || typeof p !== 'object' || Array.isArray(p)) return { code: 'bad_op' };
+      const keys = Object.keys(p);
+      // `repeat` is the SQL's (stripped before the row is stored); tolerated as a boolean.
+      if (keys.some((k) => need.indexOf(k) === -1 && k !== 'repeat') || need.some((k) => !Object.prototype.hasOwnProperty.call(p, k))) return { code: 'bad_op' };
+      if ('repeat' in p && typeof p.repeat !== 'boolean') return { code: 'bad_op' };
+      if (typeof p.date !== 'string' || !validDay(p.date)) return { code: 'bad_date' };
+      if (p.date > latest) return { retry: true };
+      const num = (v, lo, hi) => typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi;
+      const date = p.date;
+      if (op.op === 'water.add') {
+        if (!num(p.ml, 50, 3000) || !Number.isInteger(p.ml)) return { code: 'bad_number' };
+        return { date, ml: p.ml };
+      }
+      if (op.op === 'weight.set') {
+        if (!num(p.kg, 20, 400) || Math.abs(p.kg * 10 - Math.round(p.kg * 10)) > 1e-9) return { code: 'bad_number' };
+        const kg = Math.round(p.kg * 10) / 10;
+        const has = Object.prototype.hasOwnProperty.call(proj.weight, date) ? proj.weight[date]
+          : (Array.isArray(STATE.bodyweight) ? STATE.bodyweight : []).find((e) => !!e && e.date === date) || null;
+        if (has) return Math.round(Number(has.kg) * 10) / 10 === kg ? { date, noop: true } : { code: 'weight_exists' };
+        return { date, kg };
+      }
+      const items = p.items;
+      if (!Array.isArray(items) || items.length < 1 || items.length > 10) return { code: 'bad_items' };
+      const FIELDS = ['name', 'calories', 'protein', 'carbs', 'fat'];
+      const rows = [];
+      for (const it of items) {
+        if (!it || typeof it !== 'object' || Array.isArray(it)) return { code: 'bad_items' };
+        if (Object.keys(it).some((k) => FIELDS.indexOf(k) === -1) || typeof it.name !== 'string' || !('calories' in it)) return { code: 'bad_items' };
+        const name = it.name.trim();
+        if (!name || [...name].length > 80 || this.BAD_TEXT.test(it.name) || wellFormedText(it.name) !== it.name) return { code: 'bad_text' };
+        if (!num(it.calories, 0, 5000)) return { code: 'bad_number' };
+        for (const k of ['protein', 'carbs', 'fat']) if (k in it && !num(it[k], 0, 500)) return { code: 'bad_number' };
+        rows.push({ name, calories: it.calories, protein: 'protein' in it ? it.protein : 0, carbs: 'carbs' in it ? it.carbs : 0, fat: 'fat' in it ? it.fat : 0 });
+      }
+      // A row of this operation already in the day (an older ledger lost by a
+      // build that did not carry it): applied, nothing added — addMany's rule.
+      const day = Array.isArray(STATE.foodLogs[date]) ? STATE.foodLogs[date] : [];
+      if (day.some((r) => !!r && r.operationId === op.id)) return { date, noop: true };
+      return { date, rows };
+    },
+    // Applies a batch from Cloud.inboxPull() → {ok, changed, undoToken,
+    // applied: [{id, op, date}], refused: [{id, op, code}], retry}.
+    // ONE changeSlice (label inbox_applied, the house Undo) reads and restores
+    // exactly the rows it adds, the touched days' water totals and the touched
+    // days' weigh-ins; the ledger entries are OUTSIDE the slice — put into STATE
+    // before the call and taken out again unless it answers ok — so the effect
+    // and its record are one save(). An operation already in the ledger (any
+    // outcome) is skipped: the same op twice applies once, and an undone or
+    // refused one is never applied again. A write that fails but may pass later
+    // (STALE, QUOTA, WRITE_FAILED, READ_ONLY) is RETRY: nothing written, nothing
+    // ledgered, the drain stops. An operation dated later than this device's
+    // tomorrow is SKIPPED alone — not written, not ledgered, so the server
+    // offers it again — and the rest of the batch is applied; `retry` is then
+    // true too. (It used to hold back the whole batch, and pulled oldest-first
+    // it blocked every operation queued behind it until it expired.)
+    // `changed` = the blob was written (effects, or refusals alone); undoToken
+    // only when effects were. An op whose id is not entity-safe cannot be
+    // ledgered: it is listed as refused (id null) and written nowhere.
+    applyBatch(ops) {
+      const empty = () => ({ ok: true, changed: false, undoToken: null, applied: [], refused: [], retry: false });
+      const out = empty();
+      if (!Array.isArray(ops) || !ops.length) return out;
+      const latest = addDaysISO(todayISO(), 1);
+      const proj = { food: {}, water: {}, weight: {} };
+      const entries = [], ids = new Set(), seen = new Set(), effectIds = [], noops = [];
+      const kind = (v) => (typeof v === 'string' && ['food.add', 'water.add', 'weight.set'].indexOf(v) !== -1 ? v : null);
+      for (const op of ops) {
+        if (!op || typeof op !== 'object' || Array.isArray(op)) continue;
+        if (!entityIdSafe(op.id)) { out.refused.push({ id: null, op: kind(op.op), code: 'bad_op' }); continue; }
+        if (seen.has(op.id) || this.has(op.id)) continue;
+        seen.add(op.id);
+        const t = typeof op.created_at === 'string' && op.created_at.length <= 40 ? Date.parse(op.created_at) : NaN;
+        const at = Number.isFinite(t) ? op.created_at : new Date().toISOString();
+        const v = this._check(op, latest, proj);
+        // A day in this device's future: left for a later drain, the rest goes on.
+        if (v.retry) { out.retry = true; continue; }
+        if (v.code) {
+          entries.push({ id: op.id, at, o: 'refused', c: v.code });
+          out.refused.push({ id: op.id, op: kind(op.op), code: v.code });
+          continue;
+        }
+        if (v.rows) {
+          // FIELD BY FIELD, never the payload spread (cleanMealItems spreads).
+          const addedAt = new Date(Number.isFinite(t) ? t : Date.now()).toISOString();
+          const list = proj.food[v.date] || (proj.food[v.date] = []);
+          for (const r of v.rows) {
+            const row = { id: uid(), name: r.name, calories: r.calories, protein: r.protein, carbs: r.carbs, fat: r.fat,
+              servings: 1, source: 'claude', operationId: op.id, addedAt };
+            ids.add(row.id);
+            list.push(row);
+          }
+        } else if (v.ml) {
+          proj.water[v.date] = (proj.water[v.date] || 0) + v.ml;
+        } else if (v.kg) {
+          proj.weight[v.date] = { date: v.date, kg: v.kg };
+        }
+        if (v.noop) noops.push(op.id); else effectIds.push(op.id);
+        entries.push({ id: op.id, at, o: 'applied' });
+        out.applied.push({ id: op.id, op: op.op, date: v.date });
+      }
+      if (!entries.length) return out;
+      const foodDays = Object.keys(proj.food).sort(), waterDays = Object.keys(proj.water).sort();
+      const weightDays = Object.keys(proj.weight).sort();
+      const own = (o, k) => !!o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k);
+      const read = () => {
+        const food = {}, water = {}, weight = {};
+        for (const d of foodDays) food[d] = (Array.isArray(STATE.foodLogs[d]) ? STATE.foodLogs[d] : []).filter((r) => !!r && ids.has(r.id));
+        for (const d of waterDays) water[d] = own(STATE.water, d) ? STATE.water[d] : null;
+        for (const d of weightDays) weight[d] = (Array.isArray(STATE.bodyweight) ? STATE.bodyweight : []).find((e) => !!e && e.date === d) || null;
+        return { food, water, weight };
+      };
+      // Absence is restored as absence: an emptied day loses its key, so an
+      // Undo on a device that held nothing leaves it holding nothing.
+      const write = (v) => {
+        for (const d of foodDays) {
+          const rest = (Array.isArray(STATE.foodLogs[d]) ? STATE.foodLogs[d] : []).filter((r) => !(r && ids.has(r.id)));
+          const add = v && v.food && Array.isArray(v.food[d]) ? v.food[d] : [];
+          if (rest.length || add.length) STATE.foodLogs[d] = rest.concat(add); else delete STATE.foodLogs[d];
+        }
+        if (waterDays.length && (!STATE.water || typeof STATE.water !== 'object' || Array.isArray(STATE.water))) STATE.water = {};
+        for (const d of waterDays) {
+          const x = v && v.water ? v.water[d] : null;
+          if (x == null) delete STATE.water[d]; else STATE.water[d] = x;
+        }
+        for (const d of weightDays) {
+          const list = (Array.isArray(STATE.bodyweight) ? STATE.bodyweight : []).filter((e) => !(e && e.date === d));
+          const row = v && v.weight ? v.weight[d] : null;
+          if (row) list.push(row);
+          STATE.bodyweight = list;
+        }
+      };
+      const next = { food: {}, water: {}, weight: {} };
+      for (const d of foodDays) next.food[d] = proj.food[d];
+      for (const d of waterDays) {
+        const cur = Number(DB.water.get(d));
+        next.water[d] = (Number.isFinite(cur) ? cur : 0) + proj.water[d];
+      }
+      for (const d of weightDays) next.weight[d] = proj.weight[d];
+      const L = this._l();
+      const prev = L.applied;
+      L.applied = prev.concat(entries).slice(-INBOX_LEDGER_MAX);
+      let r = changeSlice(read, write, next, 'inbox_applied');
+      const effects = !!(r.ok && r.changed);
+      if (r.ok && !r.changed) r = save();   // the refusals (or no-ops) alone: the ledger still has to land
+      if (!r.ok) {
+        L.applied = prev;
+        return Object.assign(empty(), { ok: false, code: r.code || 'WRITE_FAILED', retry: true });
+      }
+      out.changed = true;
+      // An id that now carried an effect (offered again after a replacement
+      // dropped its old entry) is no longer a no-op: its Undo must flip it.
+      for (const id of effectIds) this._noop.delete(id);
+      for (const id of noops) this._noop.add(id);
+      while (this._noop.size > 200) this._noop.delete(this._noop.values().next().value);
+      if (effects && r.undoToken) {
+        out.undoToken = r.undoToken;
+        // the ids whose EFFECT the token takes back: never a no-op's
+        this._undo.push({ token: r.undoToken, ids: effectIds });
+        while (this._undo.length > 10) this._undo.shift();
+      }
+      return out;
+    },
+  },
+
   // ----- Health Connect (Android) -----
   // Caches the last sync so the home screen can show cards offline, plus the
   // per-metric show/hide preferences for the home screen.
@@ -2415,6 +2741,8 @@ const DB = {
         // sessions are not content, and a device holding nothing else is empty.
         // skips is ABSENT for the same reason: which planned days went by
         // without a session follows from the plan and the log, it is not content.
+        // inbox is ABSENT too: the connector's ledger records what was applied
+        // elsewhere in the blob, and a ledger alone is not content.
         // notif counts ONLY for content the user typed (supplement doses, meal
         // times). The object itself is written into every blob at boot by
         // migrateFromReminders(), so counting its mere presence made a fresh
@@ -2442,7 +2770,7 @@ const DB = {
     }
     // healthDeleted's two lists are NORMALISED on load (cleanHealthDeleted), not
     // refused here: a stray entry in a list of refusals is not worth a pull.
-    for (const k of ['prefs', 'foodLogs', 'supplementLogs', 'water', 'notif', 'plan', 'nutrition', 'reminders', 'health', 'healthDeleted', 'skips']) {
+    for (const k of ['prefs', 'foodLogs', 'supplementLogs', 'water', 'notif', 'plan', 'nutrition', 'reminders', 'health', 'healthDeleted', 'skips', 'inbox']) {
       if (k in data && data[k] != null && (typeof data[k] !== 'object' || Array.isArray(data[k]))) return false;
     }
     // ELEMENTS, not just sections. A null or a bare value in a record list
@@ -2462,6 +2790,9 @@ const DB = {
     // The skip record's days are NORMALISED, not refused (cleanSkips): one
     // malformed entry in a list of skipped days is not worth refusing a pull.
     if (isRecord(data.skips)) data.skips = cleanSkips(data.skips);
+    // The connector's ledger likewise (cleanInbox), and taken AS IT IS: a
+    // replacement blob's ledger is never merged with the one it replaces.
+    if (isRecord(data.inbox)) data.inbox = cleanInbox(data.inbox);
     if (isRecord(data.foodLogs) && !Object.keys(data.foodLogs).every((d) => data.foodLogs[d] == null || (Array.isArray(data.foodLogs[d]) && data.foodLogs[d].every(isRecord)))) return false;
     if (isRecord(data.supplementLogs) && !Object.keys(data.supplementLogs).every((d) => data.supplementLogs[d] == null || isRecord(data.supplementLogs[d]))) return false;
     // `name` on the list and `quantity`/`unit` on an item are LEGACY: a device on
@@ -2562,7 +2893,11 @@ const DB = {
     }
   },
   resetAll() {
+    // A rebuild of the SAME blob keeps the connector's ledger: without it a
+    // Reset, once pushed, would offer every operation of the last week again.
+    const ledger = cleanInbox(STATE && STATE.inbox);
     STATE = withImageAccessors(defaultState());
+    STATE.inbox = ledger;
     STATE_LOAD_FAILED = false;   // a reset is a deliberate replacement — see importJSON
     SCHEMA_TOO_NEW = false;      // …with this build's own default, not a newer build's blob
     imgPrune();                  // the wiped exercises' photos go with them

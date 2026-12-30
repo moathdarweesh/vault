@@ -139,6 +139,18 @@ const ENTRIES = [
   // «ماذا آكل الآن؟» (v436, openWhatToEat): the one meal of the hour, fitted to
   // what is left of the day — the fixture's own target and clock decide which.
   { id: 'what-to-eat', name: 'openWhatToEat', args: ['$noop'], host: 'food' },
+  // «ربط Claude» (openConnectorSheet, MCP-DESIGN.md §5): the owner's sheet in its two
+  // states, the status answered by `pre` (the harness stubs answer the inert
+  // «not available, nothing linked», which opens no sheet). The net sees the
+  // sheet, never the Settings row (owner-only, held by scripts/test-connector-ui.js),
+  // and never the shown-once key stage, which only a tap reaches (same suite).
+  { id: 'connector-off', name: 'openConnectorSheet', args: [], host: 'settings',
+    pre: "Cloud.connectorStatus = async function () { return { ok: true, available: true, pending: 0, links: { " +
+         "full: { linked: false, created_at: null, used_at: null }, suggest: { linked: false, created_at: null, used_at: null } } }; };" },
+  { id: 'connector-on', name: 'openConnectorSheet', args: [], host: 'settings',
+    pre: "Cloud.connectorStatus = async function () { return { ok: true, available: true, pending: 2, links: { " +
+         "full: { linked: true, created_at: '2026-08-20T09:00:00.000Z', used_at: '2026-08-31T18:30:00.000Z' }, " +
+         "suggest: { linked: true, created_at: '2026-08-25T09:00:00.000Z', used_at: null } } }; };" },
 ];
 
 /* Named, with the reason, so contract 36 can tell "left out on purpose" from

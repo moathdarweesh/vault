@@ -208,6 +208,12 @@ nothing in this repo pushes it automatically, and the old dashboard paste is ret
 owner's). CORS is an origin allowlist; if the AI breaks in the Android app, that
 list is the first place to look.
 
+[`mcp/`](mcp/) holds the Claude connector's Worker (`fitness-mcp`): `mcp-worker.js`, its
+`wrangler.toml` and a README with the deploy and the three live checks. It deploys with
+`npx wrangler deploy` from `backend/mcp/`, holds no secret (it carries the project's
+publishable key, as the app does), and needs migration 36 in the database. The two Workers
+share nothing: a deploy of one never touches the other. First deployed 2026-12-30, after migration 36 and before v448 was pushed (version `1d3b58ab-1dc7-40b0-bdc5-571912527927`); its door was read back from the live address the same hour (GET 405 with `Allow: POST`; no key, a malformed key and a well-formed unknown key each 401 with `WWW-Authenticate: Bearer`; `/mcp/` served, `/mcp//` and `/` 404).
+
 The Worker takes the durable budget by calling `ai_budget_take()` with the caller's
 own token and an empty body, `{}` — since 30 the function takes no arguments. If
 that call fails, the request is still served (fail-open, the owner's availability

@@ -27,6 +27,8 @@ window.VAULT_KEYS = Object.freeze({
   shareAuto: 'vault_share_auto',           // automatic recipe sharing (js/food.js, v420) — this DEVICE's ledger for one account:
                                            // uid, day, n (requests sent that local day), until (a pause's end) and
                                            // tried (recipe id → sig, reason, at: what a review refused). Never in the blob; swept on logout
+  inboxDevice: 'vault_inbox_device',       // the Claude connector (cloud.js): this DEVICE id for the inbox_pull claim. Made on first use, swept on logout
+  inboxOff: 'vault_inbox_off',             // {uid, at}: the server answered «not available» to that account, so no inbox_pull for 7 days. Swept on logout
   foodaiCache: 'foodai_cache',
   announcement: 'vault_announcement_dismissed',
   reminderSeen: 'vault_reminder_seen',
@@ -295,7 +297,9 @@ window.VAULT_KEYS = Object.freeze({
   function guardForeignBlob(uid, email) {
     const prev = getLastUid();
     if (!prev || prev === uid) { rememberEmail(uid, email); return false; }
-    if (!localHasData()) { setLastUid(uid); rememberEmail(uid, email); return false; }   // nothing to protect
+    // Nothing to protect — but a Reset keeps the Claude connector's ledger, which
+    // is not content: it is the previous account's, and the first push would carry it into this one's row.
+    if (!localHasData()) { try { if (typeof DB !== 'undefined' && DB.inbox && typeof DB.inbox.drop === 'function') DB.inbox.drop(); } catch (_) {} setLastUid(uid); rememberEmail(uid, email); return false; }
     if (isSecondAccountOfLast(uid, email)) {
       if (!dupReported) {
         dupReported = true;
@@ -1978,6 +1982,196 @@ window.VAULT_KEYS = Object.freeze({
     } catch (_) { return { ok: false, error: 'offline' }; }
   }
 
+  // ---- the Claude connector (backend/docs/MCP-DESIGN.md §5, migration 36) ----
+  // Owner-only: every RPC re-checks the caller in the database, and an account
+  // that is not an active admin is answered `available: false`. These wrappers
+  // NEVER THROW: a failure is {ok: false, code}, code in offline | signin |
+  // unavailable | error (the house style of pullSharedRecipes). Each answer is
+  // rebuilt FIELD BY FIELD, never the server object spread. cloud.js owns the
+  // device id and the zone, so no caller passes either. The connector address
+  // is the one Claude is given and is drawn only into a read-only field: the app
+  // itself never connects to it, which is why the CSP does not name it.
+  const CONNECTOR_URL = 'https://fitness-mcp.moathdarweesh2000.workers.dev/mcp';
+  const CONNECTOR_SCOPES = ['full', 'suggest'];
+  const INBOX_DEVICE_KEY = VAULT_KEYS.inboxDevice;
+  const INBOX_OFF_KEY = VAULT_KEYS.inboxOff;
+  const INBOX_OFF_TTL = 7 * 24 * 60 * 60 * 1000;   // the «not available» memo stands a week
+  const INBOX_DEVICE_RE = /^[A-Za-z0-9_-]{8,64}$/;   // inbox_pull refuses anything else
+  const CONNECTOR_TOKEN_RE = /^fit_[A-Za-z0-9_-]{43}$/;
+  const B64URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+  let inboxDeviceMemo = '';
+  // This device, for the claim inbox_pull makes: made on first use, kept in the
+  // registry key, swept by clearLocalUserData. A storage that refuses the write
+  // still gets one id for the life of the page.
+  function inboxDevice() {
+    try {
+      const v = localStorage.getItem(INBOX_DEVICE_KEY);
+      if (v && INBOX_DEVICE_RE.test(v)) return v;
+    } catch (_) {}
+    if (!inboxDeviceMemo) {
+      let id = '';
+      try { if (crypto.randomUUID) id = crypto.randomUUID(); } catch (_) {}
+      if (!INBOX_DEVICE_RE.test(id)) {
+        try {
+          const b = new Uint8Array(16);
+          crypto.getRandomValues(b);
+          id = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+        } catch (_) { id = 'd' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10); }
+      }
+      inboxDeviceMemo = id;
+    }
+    try { localStorage.setItem(INBOX_DEVICE_KEY, inboxDeviceMemo); } catch (_) {}
+    return inboxDeviceMemo;
+  }
+  // The device zone, IANA; the database validates it. Empty when unknown
+  // (inbox_pull then ignores it; connector_create refuses it).
+  function deviceZone() {
+    try {
+      const z = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      return typeof z === 'string' && z.length <= 64 ? z : '';
+    } catch (_) { return ''; }
+  }
+  function inboxOffClear() { try { localStorage.removeItem(INBOX_OFF_KEY); } catch (_) {} }
+  // False while a «not available» answer for THIS account is younger than a
+  // week: the drain then asks nothing. A stamp from the future (a clock set
+  // back) is stale; any other account, or no memo, may ask.
+  function inboxMayAsk() {
+    try {
+      const m = JSON.parse(localStorage.getItem(INBOX_OFF_KEY) || 'null');
+      const uid = getLastUid();
+      if (!m || typeof m !== 'object' || !uid || m.uid !== uid) return true;
+      const age = Date.now() - Number(m.at);
+      return !(age >= 0 && age < INBOX_OFF_TTL);
+    } catch (_) { return true; }
+  }
+  function connectorFail(error, status) {
+    if (!error || typeof error !== 'object') return 'error';
+    if (error.code === 'PGRST202' || status === 404) return 'unavailable';   // the function is not there (yet)
+    if (error.code === 'PGRST301' || status === 401 || /not authenticated/i.test(error && error.message || '')) return 'signin';
+    if (/not available/i.test(error && error.message || '')) return 'unavailable';
+    if (/fetch|network/i.test(String(error.message || ''))) return 'offline';
+    return 'error';
+  }
+  // One call, its failure typed. `call` makes the request on the client, with
+  // the RPC name and its argument names written literally at the call site
+  // (contracts 4 and 14 read them there). Success: {ok, data, uid}.
+  // Everything, the client and the session included, inside the one try: a
+  // throw anywhere is a typed failure, never a rejection.
+  async function connectorCall(call) {
+    try {
+      if (!configured()) return { ok: false, code: 'unavailable' };
+      try { await ensureSdk(); } catch (_) {}
+      const c = sb();
+      if (!c) return { ok: false, code: 'offline' };
+      const s = await getSession();
+      const uid = s && s.user && s.user.id;
+      if (!uid) return { ok: false, code: 'signin' };
+      const res = await call(c);
+      const data = res && res.data, error = res && res.error;
+      if (error) return { ok: false, code: connectorFail(error, res.status) };
+      if (!data || typeof data !== 'object' || Array.isArray(data)) return { ok: false, code: 'error' };
+      return { ok: true, data, uid };
+    } catch (_) { return { ok: false, code: 'offline' }; }
+  }
+  const connectorStamp = (x) => (typeof x === 'string' && x.length <= 40 ? x : null);
+  function connectorLink(l) {
+    const v = l && typeof l === 'object' && !Array.isArray(l) ? l : {};
+    return { linked: v.linked === true, created_at: connectorStamp(v.created_at), used_at: connectorStamp(v.used_at) };
+  }
+  // The Settings row asks this: {ok, available, links: {full, suggest}, pending}.
+  async function connectorStatus() {
+    const r = await connectorCall((c) => c.rpc('connector_status'));
+    if (!r.ok) return r;
+    const d = r.data, links = d.links && typeof d.links === 'object' && !Array.isArray(d.links) ? d.links : {};
+    const pending = Number(d.pending);
+    if (d.available === true) inboxOffClear();
+    return { ok: true, available: d.available === true,
+      links: { full: connectorLink(links.full), suggest: connectorLink(links.suggest) },
+      pending: Number.isFinite(pending) && pending > 0 ? Math.floor(pending) : 0 };
+  }
+  function connectorBase64url(bytes) {
+    let out = '';
+    for (let i = 0; i < bytes.length; i += 3) {
+      const left = bytes.length - i;
+      const n = (bytes[i] << 16) | ((left > 1 ? bytes[i + 1] : 0) << 8) | (left > 2 ? bytes[i + 2] : 0);
+      out += B64URL[(n >> 18) & 63] + B64URL[(n >> 12) & 63];
+      if (left > 1) out += B64URL[(n >> 6) & 63];
+      if (left > 2) out += B64URL[n & 63];
+    }
+    return out;
+  }
+  // The key is ASCII, so its bytes are its char codes (no TextEncoder needed).
+  async function connectorSha256(text) {
+    const bytes = new Uint8Array(text.length);
+    for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
+    const buf = await crypto.subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  // A new key for one link: 32 random bytes as `fit_` + 43 base64url
+  // characters, made HERE; only its SHA-256 and the zone leave the device. The
+  // raw key is answered ONCE and stored nowhere. A new key ends the old one.
+  async function connectorNewKey(scope) {
+    if (CONNECTOR_SCOPES.indexOf(scope) === -1) return { ok: false, code: 'error' };
+    let key = '', hash = '';
+    try {
+      const raw = new Uint8Array(32);
+      crypto.getRandomValues(raw);
+      key = 'fit_' + connectorBase64url(raw);
+      hash = await connectorSha256(key);
+    } catch (_) { return { ok: false, code: 'error' }; }
+    if (!CONNECTOR_TOKEN_RE.test(key) || !/^[0-9a-f]{64}$/.test(hash)) return { ok: false, code: 'error' };
+    const r = await connectorCall((c) => c.rpc('connector_create', { p_scope: scope, p_hash: hash, p_tz: deviceZone() }));
+    if (!r.ok) return { ok: false, code: r.code };
+    if (r.data.ok !== true) return { ok: false, code: 'error' };
+    inboxOffClear();
+    return { ok: true, key };
+  }
+  async function connectorRevoke(scope) {
+    if (CONNECTOR_SCOPES.indexOf(scope) === -1) return { ok: false, code: 'error' };
+    const r = await connectorCall((c) => c.rpc('connector_revoke', { p_scope: scope }));
+    if (!r.ok) return { ok: false, code: r.code };
+    return r.data.ok === true ? { ok: true } : { ok: false, code: 'error' };
+  }
+  // The drain asks this: {ok, available, linked, keep_after, ops: [{id, op,
+  // payload, created_at}]}. An explicit «not available» writes the week memo
+  // (inboxMayAsk); an error never does, or an outage would silence the drain
+  // for a week. The payloads are passed on as they came: DB.inbox.applyBatch is
+  // the one judge of them.
+  // A PULL THAT NEVER ANSWERS must not hold the drain — its «one at a time» and
+  // its Web Lock — until the page is reloaded. Nothing else in this file bounds
+  // an RPC, so the ceiling is this call's own, as providers() has its own: past
+  // `authenticated`'s 8 s statement timeout (MCP-DESIGN.md §7) and a slow round
+  // trip, the answer is a typed 'offline' (the drain ends on it, and the next
+  // trigger asks again), the session read included; the request itself is
+  // aborted where the client can. A claim the server made meanwhile is this
+  // device's for ten minutes, and the next pull is handed it again.
+  const INBOX_PULL_MS = 15000;
+  async function inboxPull() {
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    let timer = null;
+    const late = new Promise((resolve) => {
+      timer = setTimeout(() => { try { if (ctrl) ctrl.abort(); } catch (_) {} resolve({ ok: false, code: 'offline' }); }, INBOX_PULL_MS);
+    });
+    const r = await Promise.race([connectorCall((c) => {
+      const q = c.rpc('inbox_pull', { p_device: inboxDevice(), p_tz: deviceZone() });
+      return ctrl && q && typeof q.abortSignal === 'function' ? q.abortSignal(ctrl.signal) : q;
+    }), late]);
+    clearTimeout(timer);
+    if (!r.ok) return { ok: false, code: r.code };
+    const d = r.data;
+    if (d.available === false) {
+      try { localStorage.setItem(INBOX_OFF_KEY, JSON.stringify({ uid: r.uid, at: Date.now() })); } catch (_) {}
+      return { ok: true, available: false, linked: false, keep_after: null, ops: [] };
+    }
+    if (d.available !== true) return { ok: false, code: 'error' };
+    inboxOffClear();
+    const ops = (Array.isArray(d.ops) ? d.ops : []).slice(0, 50)
+      .filter((o) => !!o && typeof o === 'object' && !Array.isArray(o))
+      .map((o) => ({ id: o.id, op: o.op, payload: o.payload, created_at: o.created_at }));
+    return { ok: true, available: true, linked: d.linked === true,
+      keep_after: typeof d.keep_after === 'string' && d.keep_after.length <= 40 ? d.keep_after : null, ops };
+  }
+
   // ---- feedback / suggestions ---------------------------------------------
   // Insert the user's OWN feedback row (RLS enforces user_id = self). The
   // username is snapshotted so the admin inbox reads well even if it changes.
@@ -2120,6 +2314,7 @@ window.VAULT_KEYS = Object.freeze({
     if (typeof DB !== 'undefined' && DB.widget) { try { DB.widget.clear(); } catch (_) {} }
     syncActivity = { uid: '', active: 0, outcome: '', confirmedAt: '' };
     sharedItems.clear();
+    inboxDeviceMemo = '';
     try {
       localStorage.removeItem(VAULT_KEYS.store);
       // The three OTHER full copies of the blob. The pre-sync rescue held the whole
@@ -2135,6 +2330,8 @@ window.VAULT_KEYS = Object.freeze({
       localStorage.removeItem(CATALOG_CACHE_KEY);
       localStorage.removeItem(SHARED_CACHE_KEY);   // public rows, but keyed to this account's uid
       localStorage.removeItem(VAULT_KEYS.shareAuto);   // the automatic-sharing ledger: this account's recipe ids, and what a review refused
+      localStorage.removeItem(INBOX_DEVICE_KEY);   // the Claude connector: this device's claim id…
+      localStorage.removeItem(INBOX_OFF_KEY);      // …and the week's «not available» memo, keyed to this account
       localStorage.removeItem(LAST_UID_KEY);
       localStorage.removeItem(VAULT_KEYS.lastEmail);   // it describes LAST_UID_KEY and goes with it
       localStorage.removeItem(VAULT_KEYS.ui);   // the pre-paint mirror of prefs — the next account must not inherit this one's frame
@@ -2242,6 +2439,7 @@ window.VAULT_KEYS = Object.freeze({
     touchLastSeen, getMyFlags, submitFeedback, reportError,
     pullCatalog,
     pullSharedRecipes, getSharedRecipeItems, withdrawSharedRecipe,
+    connectorUrl: () => CONNECTOR_URL, connectorStatus, connectorNewKey, connectorRevoke, inboxPull, inboxMayAsk,
     backupExerciseImage, restoreExerciseImage, removeExerciseImage,
     deleteAccount, clearLocalUserData,
   };

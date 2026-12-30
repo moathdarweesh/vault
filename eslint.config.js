@@ -307,7 +307,7 @@ module.exports = [
 
   // ── the Cloudflare Worker: a service-worker runtime, no DOM ───────────────
   {
-    files: ['backend/worker/*.js'],
+    files: ['backend/worker/*.js', 'backend/mcp/*.js'],
     languageOptions: { ecmaVersion: 2022, sourceType: 'module', globals: { ...globals.worker } },
     rules: { ...CORRECTNESS },
   },

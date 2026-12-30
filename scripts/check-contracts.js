@@ -8,7 +8,7 @@
  *
  * Every contract below names the two sides it compares and prints exactly what
  * disagrees. It reads files only — no network, no build, no dependencies — and
- * takes well under a second. Exit 1 on any broken contract.
+ * takes a few seconds (2.4 s measured on 2026-12-21). Exit 1 on any broken contract.
  *
  * Add a contract here whenever a review finds a "must match" comment.
  */
@@ -2822,8 +2822,22 @@ const cssOwner = (i) => CSS_BLOCKS.reduce((best, b) => (b.open < i && b.close > 
   if (!/remove\(date\) \{\s*return changeSlice\(\(\) => \(STATE\.bodyweight \|\| \[\]\)\.find\([\s\S]{0,400}?'weight_deleted'\);/.test(store)) problems.push('js/storage.js: DB.bodyweight.remove is not a one-row changeSlice write labelled weight_deleted');
   if (!/offerUndo\(t\('weight_deleted'\), result\)/.test(body)) problems.push('js/body.js: the weight trash no longer offers its Undo');
   if (!/if \(!offerUndo\(t\('exercise_removed'\), result\)\) showToast\(t\('exercise_removed'\)\);/.test(app)) problems.push('js/app.js: removing an exercise from a day no longer offers its Undo');
-  // An Undo that touches no session leaves the typed sets alone.
-  if (!/const keepDrafts = !!undone && undone\.token === token && \(undone\.label === 'exercise_removed' \|\| undone\.label === 'weight_deleted'\);/.test(app) || !/if \(!keepDrafts\) \{/.test(app)) problems.push('js/app.js: applyConvenienceUndo wipes the typed sets on an Undo that touches no session (keepDrafts)');
+  // An Undo that touches no session leaves the typed sets alone: an exercise taken off a day, a weigh-in deleted,
+  // and (2026-12-20) a batch recorded from Claude (inbox_applied). Exactly these three labels: one missing wipes
+  // the drafts on that Undo, one more keeps drafts an Undo that restores a session would contradict.
+  const KEEP_DRAFTS = ['exercise_removed', 'weight_deleted', 'inbox_applied'];
+  const appCode = app.replace(/(^|[ \t])\/\*[\s\S]*?\*\//gm, '$1').replace(/(^|[ \t])\/\/.*$/gm, '$1');   // comments blanked: a commented copy of either line is not the line
+  const kd = appCode.match(/const keepDrafts = !!undone && undone\.token === token && \(((?:undone\.label === '\w+')(?: \|\| undone\.label === '\w+')*)\);/);
+  const kdLabels = kd ? [...kd[1].matchAll(/undone\.label === '(\w+)'/g)].map((m) => m[1]) : [];
+  const kdSeen = (appCode.match(/\bconst keepDrafts\s*=/g) || []).length, kdGuards = (appCode.match(/if \(!keepDrafts\) \{/g) || []).length;
+  if (kdSeen > 1 || kdGuards > 1) problems.push(`js/app.js declares keepDrafts ${kdSeen} times and tests «if (!keepDrafts) {» ${kdGuards} times — one of each, or this check reads the wrong one`);
+  if (!kd || kdGuards < 1) problems.push('js/app.js: applyConvenienceUndo wipes the typed sets on an Undo that touches no session (keepDrafts)');
+  else {
+    const kdMiss = KEEP_DRAFTS.filter((l) => !kdLabels.includes(l)), kdExtra = [...new Set(kdLabels)].filter((l) => !KEEP_DRAFTS.includes(l)), kdTwice = kdLabels.filter((l, i) => kdLabels.indexOf(l) !== i);
+    if (kdMiss.length) problems.push(`js/app.js: keepDrafts no longer names ${kdMiss.join(', ')} — that Undo touches no session, and it would wipe the typed sets`);
+    if (kdExtra.length) problems.push(`js/app.js: keepDrafts names ${kdExtra.join(', ')} beside ${KEEP_DRAFTS.join(', ')} — only those three Undos touch no session; any other may restore a session the kept drafts contradict`);
+    if (kdTwice.length) problems.push(`js/app.js: keepDrafts names ${[...new Set(kdTwice)].join(', ')} twice`);
+  }
   // The log is cleared only after a question.
   if (!/\$\('#ntfa-clear', el\)\?\.addEventListener\('click', \(\) => \{\s*confirmDialog\(\{[\s\S]{0,600}?DB\.notif\.logClear\(\);/.test(app)) problems.push('js/app.js: #ntfa-clear clears the log without asking (confirmDialog must come first)');
   // An edit does not raise the keyboard: the name takes focus on a NEW item only.
@@ -3344,6 +3358,583 @@ const cssOwner = (i) => CSS_BLOCKS.reduce((best, b) => (b.open < i && b.close > 
     if (!readme.split('\n').some((l) => l.includes(name) && l.includes(licName))) problems.push(`${LIC}/README.txt has no line naming ${name} with ${licName}`);
   }
   contract(`every font the repo carries travels with its licence: ${carried.length} font files, each with the SIL Open Font License 1.1 whole and its holder's notice (${new Set(Object.values(FONTS).map((v) => v[0])).size} licence texts; the APK's in ${LIC}/, indexed by README.txt), each font's own notice naming that holder`, problems);
+}
+
+// ---------------------------------------------------------------- 86. the Claude connector agrees with the app, the database and its deploy file
+// 2026-12-20. backend/mcp/mcp-worker.js (the «fitness-mcp» Worker, backend/docs/MCP-DESIGN.md §4) is a
+// third client of the database, beside the app and the console, and it is not in shipped.js: no contract
+// above reads it. Everything it assumes is a copy of something another file owns, and each copy drifts
+// without a sound: a project or key that is not cloud.js's reads another database; an RPC argument
+// PostgREST cannot match by NAME is a 404 the Worker reports as an outage (never as a dead key, by
+// design); a code the SQL returns and the Worker does not map reaches Claude as «The request was
+// refused.»; an address the app draws that is not the Worker's name and path hands the owner a dead
+// link; a deploy file that loses `invocation_logs = false` keeps every request's bearer token in the
+// platform's logs. The RPCs are read from the replay of backend/migrations ONLY, as 4, 14, 28 and 30 read
+// it: until 36 is applied and moved out of pending/, the RPC clauses are red, and say why.
+//   (1) the Worker's SUPABASE_URL / SUPABASE_KEY are cloud.js's, byte for byte, and are what it calls with;
+//   (2) every rpc('…', {…}) the Worker makes names a function that survives the replay, with exactly the
+//       argument names one overload declares (a name missing or extra is PGRST202 at runtime);
+//   (3) anon may EXECUTE each of those overloads, each goes through mcp_auth(), and no client role may
+//       EXECUTE mcp_auth. Replayed per role, per overload, in statement order (28 keeps one bit per name
+//       and records no grant): a NEW function in public is executable by PUBLIC (Postgres) and by anon and
+//       authenticated (Supabase's default privileges) until a revoke; a drop takes its ACL with it;
+//   (4) every error code those functions and mcp_auth can return is one the Worker maps (doorAnswer,
+//       errorSentence), and every code it maps is one they return;
+//   (5) cloud.js CONNECTOR_URL is https://<wrangler name>.<the account's subdomain>.workers.dev/mcp (the
+//       subdomain read from foodai.js PROXY_URL, the Gemini Worker's, on the same account_id), and the
+//       Worker serves /mcp;
+//   (6) backend/mcp/wrangler.toml: main is the file read here; the Gemini Worker's account_id and
+//       compatibility_date; workers_dev = true; a rate limit namespace of its own; observability on with
+//       invocation_logs = false; no [vars], and no secret-looking key or value;
+//   (7) the tools the Worker registers are exactly the rows of the design's tools table;
+//   (8) eslint.config.js lints backend/mcp/*.js;
+//   (9) one token shape: the Worker's bearer check, mcp_auth's pattern and length, cloud.js's validator;
+//       and cloud.js's generator, RUN here, makes keys that shape accepts;
+//  (10) THE ONE refused-character class is one set of code points in three places: mcp_enqueue's `refused` constant
+//       (from the replay), DB.inbox's BAD_TEXT and the Worker's REFUSED_CHARS, each parsed into ranges and compared
+//       as sets; both JS spellings carry the u flag; U+200C and U+200D stay allowed, U+202E, U+200B, U+E0001 and
+//       U+E0100 stay refused; and each place applies the class it spells.
+{
+  const problems = [];
+  const MCP = 'backend/mcp/mcp-worker.js', MCP_TOML = 'backend/mcp/wrangler.toml', GEM_TOML = 'backend/worker/wrangler.toml', DESIGN = 'backend/docs/MCP-DESIGN.md';
+  const AUTH = 'mcp_auth', PATH = '/mcp';
+  // NOT READ, and left open on purpose (the 2026-12-21 defeat round, 36 misses, 24 closed below): the replay parses the
+  // spellings this repo writes. A later migration that names a function in double quotes, grants or revokes inside a DO
+  // block or an EXECUTE string, uses ALTER FUNCTION … RENAME / SET SCHEMA or DROP ROUTINE, ends its last statement with
+  // no semicolon, grants through a role's membership, or renames a parameter through OR REPLACE (Postgres refuses that,
+  // 42P13) is not seen here, nor by contracts 4, 14 and 30, which share the replay. An error code is read only where it
+  // is written as a plain quoted literal in the three RPC bodies (not in a helper function, a nested dollar string or
+  // json_object('error' : …)). Write those the plain way, or extend the replay first.
+  const jsCode = (t) => t.replace(/(^|[ \t])\/\*[\s\S]*?\*\//gm, '$1').replace(/(^|[ \t])\/\/.*$/gm, '$1');
+  const worker = exists(MCP) ? jsCode(read(MCP)) : '';
+  if (!worker) problems.push(`${MCP} is missing or empty — the connector this contract holds is gone`);
+  const cloud = jsCode(src['js/cloud.js']);
+  const constStr = (text, name) => (text.match(new RegExp('\\bconst\\s+' + name + "\\s*=\\s*'([^'\\n]*)'")) || [])[1];
+  const constRe = (text, name) => (text.match(new RegExp('\\bconst\\s+' + name + '\\s*=\\s*\\/(.+)\\/[a-z]*\\s*;')) || [])[1];
+  // one function's source, at any indentation (cloud.js's sit inside its IIFE), or '' when it is gone
+  const fnSrc = (text, name) => (text.match(new RegExp('^([ \\t]*)(?:async\\s+)?function\\s+' + name + '\\s*\\([^)]*\\)\\s*\\{[\\s\\S]*?^\\1\\}', 'm')) || [''])[0];
+  // a list split at its top-level commas (quotes and brackets respected)
+  const splitTop = (s) => {
+    const out = []; let d = 0, q = '', cur = '';
+    for (const ch of s) {
+      if (q) { if (ch === q) q = ''; } else if (ch === "'" || ch === '"') q = ch; else if ('([{'.includes(ch)) d++; else if (')]}'.includes(ch)) d--;
+      if (ch === ',' && !d && !q) { out.push(cur); cur = ''; } else cur += ch;
+    }
+    out.push(cur);
+    return out.map((x) => x.trim()).filter(Boolean);
+  };
+  const closeAt = (s, open) => { let d = 0; for (let i = open; i < s.length; i++) { if (s[i] === '(') d++; else if (s[i] === ')' && !--d) return i; } return -1; };
+
+  // (1) one project, one key — and they are what the Worker calls with.
+  const appUrl = constStr(cloud, 'SUPABASE_URL'), appKey = constStr(cloud, 'SUPABASE_ANON_KEY');
+  const wUrl = constStr(worker, 'SUPABASE_URL'), wKey = constStr(worker, 'SUPABASE_KEY');
+  if (!appUrl || !appKey) problems.push("js/cloud.js has no const SUPABASE_URL / SUPABASE_ANON_KEY literal — the connector's project cannot be compared with the app's");
+  if (!wUrl) problems.push(`${MCP} has no «const SUPABASE_URL = '…'» — the project it calls cannot be compared with js/cloud.js's`);
+  else if (appUrl && wUrl !== appUrl) problems.push(`${MCP} SUPABASE_URL «${wUrl}» vs js/cloud.js SUPABASE_URL «${appUrl}» — the connector would read another project`);
+  if (!wKey) problems.push(`${MCP} has no «const SUPABASE_KEY = '…'» — the key it sends cannot be compared with js/cloud.js's`);
+  else if (appKey && wKey !== appKey) {
+    let at = 0; while (at < wKey.length && wKey[at] === appKey[at]) at++;
+    problems.push(`${MCP} SUPABASE_KEY «${wKey}» vs js/cloud.js SUPABASE_ANON_KEY «${appKey}» (they part at character ${at + 1}) — PostgREST refuses another project's key, and every call reads as an outage`);
+  }
+  const restAt = (worker.match(/\/rest\/v1\//g) || []).length;
+  if (restAt !== 1 || !/\bfetch\(\s*SUPABASE_URL\s*\+\s*'\/rest\/v1\/rpc\/'\s*\+\s*\w+\s*,/.test(worker)) problems.push(`${MCP} does not reach Supabase through ONE fetch(SUPABASE_URL + '/rest/v1/rpc/' + name, …) (${restAt} «/rest/v1/» in its code) — the URL compared here may not be the one it calls`);
+  // rpc() itself: what it sends is what its call sites pass, to the name they pass, with the publishable key and nothing else.
+  const rpcSrc = fnSrc(worker, 'rpc'), workerNoStr = worker.replace(/'(?:[^'\\\n]|\\.)*'/g, "''");
+  if (!/^async function rpc\(\s*name\s*,\s*args\s*\)/.test(rpcSrc) || !/\bfetch\(\s*SUPABASE_URL\s*\+\s*'\/rest\/v1\/rpc\/'\s*\+\s*name\s*,/.test(rpcSrc) || !/\bbody:\s*JSON\.stringify\(\s*args\s*\)\s*,/.test(rpcSrc) || /\b(?:name|args)\s*=(?!=)/.test(rpcSrc)) problems.push(`${MCP}: rpc(name, args) no longer posts JSON.stringify(args) to '/rest/v1/rpc/' + name unchanged — the names and arguments compared at its call sites may not be what PostgREST receives`);
+  const rpcHeaders = [...rpcSrc.matchAll(/\bheaders:\s*\{([^}]*)\}/g)];
+  const headerKeys = rpcHeaders.length === 1 ? rpcHeaders[0][1].split(',').map((p) => p.split(':')[0].trim().replace(/^'|'$/g, '')).filter(Boolean).sort().join(' ') : '';
+  if (headerKeys !== 'accept apikey content-type' || /authorization|\.headers\.(?:set|append)\(/i.test(rpcSrc)) problems.push(`${MCP}: rpc() sends the headers «${headerKeys || '?'}», not apikey, content-type and accept alone — an Authorization header would make it call as another role, and this Worker holds no secret`);
+  if (/(?<![\w$.])rpc\b(?!\s*\()/.test(workerNoStr)) problems.push(`${MCP} names rpc without calling it (an alias, or rpc handed on) — a call through another name is one no clause here reads`);
+  if (!/\bconnectorUrl:\s*\(\)\s*=>\s*CONNECTOR_URL\s*,/.test(cloud)) problems.push('js/cloud.js: Cloud.connectorUrl is not «() => CONNECTOR_URL» — the address the app hands the owner is not the constant compared here');
+  if (!/\bapikey:\s*SUPABASE_KEY\b/.test(worker)) problems.push(`${MCP}: the apikey header is not SUPABASE_KEY — the key compared here may not be the one it sends`);
+  const projects = (worker.match(/https:\/\/[a-z0-9-]+\.supabase\.co/g) || []).length, publishable = (worker.match(/sb_publishable_/g) || []).length;
+  if (projects > 1 || publishable > 1) problems.push(`${MCP} spells a Supabase project ${projects} times and a publishable key ${publishable} times — one constant each, the one compared here`);
+  if (/sb_secret_|service_role/.test(worker)) problems.push(`${MCP} names a secret key (sb_secret_ / service_role) — this Worker holds no secret: it calls as anon with the publishable key`);
+
+  // The replay of backend/migrations ONLY (the idiom of 4, 14, 28 and 30), statement by statement: comments
+  // blanked and dollar-quoted bodies set aside (offsets kept), so the text of a VERIFY block or of a
+  // function body is never read as a statement. fns: name → Map(IN types → overload).
+  const sqlScan = (t) => {
+    let code = '';
+    const bodies = [];
+    for (let i = 0; i < t.length;) {
+      const two = t.slice(i, i + 2);
+      let j;
+      if (two === '--') { j = t.indexOf('\n', i); if (j < 0) j = t.length; code += ' '.repeat(j - i); i = j; continue; }
+      if (two === '/*') { j = t.indexOf('*/', i + 2); j = j < 0 ? t.length : j + 2; code += t.slice(i, j).replace(/[^\n]/g, ' '); i = j; continue; }
+      if (t[i] === "'") { j = i + 1; while (j < t.length && (t[j] !== "'" || t[j + 1] === "'")) j += t[j] === "'" ? 2 : 1; code += t.slice(i, j + 1); i = j + 1; continue; }
+      const tag = t[i] === '$' ? (t.slice(i, i + 66).match(/^\$(?:[A-Za-z_]\w*)?\$/) || [])[0] : null;
+      if (tag) {
+        const end = t.indexOf(tag, i + tag.length);
+        j = end < 0 ? t.length : end + tag.length;
+        bodies.push({ at: i, text: t.slice(i + tag.length, end < 0 ? t.length : end) });
+        code += t.slice(i, j).replace(/[^\n]/g, ' ');
+        i = j; continue;
+      }
+      code += t[i]; i++;
+    }
+    return { code, bodies };
+  };
+  const ALIAS = { int: 'integer', int4: 'integer', int8: 'bigint', int2: 'smallint', bool: 'boolean', float8: 'double precision', float4: 'real', varchar: 'character varying', timestamptz: 'timestamp with time zone', timetz: 'time with time zone', decimal: 'numeric' };
+  const normType = (ty) => {
+    let t = ty.toLowerCase().replace(/^\s*public\./, '').replace(/\([^)]*\)/g, '').replace(/\s*\[\s*\]/g, '[]').replace(/\s+/g, ' ').trim();
+    const arr = (t.match(/(?:\[\])+$/) || [''])[0];
+    t = t.slice(0, t.length - arr.length).trim();
+    return (ALIAS[t] || t) + arr;
+  };
+  // an argument of a DROP / GRANT / REVOKE: [mode] [name] type; null for an OUT one
+  const argType = (a) => {
+    let s = a.trim().replace(/^(?:in|inout|variadic)\s+/i, '');
+    if (/^out\s/i.test(s)) return null;
+    const w = s.split(/\s+/);
+    if (w.length > 1 && !/^(?:double|character|char|bit|timestamp|time|interval|national)$/i.test(w[0]) && !/[[(]/.test(w[0])) s = w.slice(1).join(' ');
+    return normType(s);
+  };
+  const fns = {};
+  const aclMiss = [], unreadable = [];
+  const dir = path.join(root, 'backend/migrations');
+  for (const f of fs.readdirSync(dir).filter((f) => f.endsWith('.sql')).sort((a, b) => parseInt(a, 10) - parseInt(b, 10))) {
+    const { code, bodies } = sqlScan(fs.readFileSync(path.join(dir, f), 'utf8'));
+    const events = [];
+    for (const m of code.matchAll(/\bcreate\s+(or\s+replace\s+)?function\s+(?:public\.)?(\w+)\s*\(/gi)) {
+      const open = m.index + m[0].length - 1, close = closeAt(code, open), name = m[2].toLowerCase();
+      if (close < 0) { unreadable.push([name, `${f}: create function ${name}( has no closing parenthesis this check can find`]); continue; }
+      const params = [];
+      for (const p of splitTop(code.slice(open + 1, close))) {
+        const pm = p.match(/^(?:(in|out|inout|variadic)\s+)?([A-Za-z_]\w*)\s+([\s\S]+?)(?:\s+(?:default\b|=)[\s\S]*)?$/i);
+        if (pm && /^out$/i.test(pm[1] || '')) continue;   // an OUT parameter is no argument
+        params.push(pm ? { name: pm[2].toLowerCase(), type: normType(pm[3]), dflt: /\s(?:default\b|=)/i.test(p) } : { name: null, type: normType(p.replace(/^(?:in|inout|variadic)\s+/i, '')), dflt: false });
+      }
+      const body = bodies.find((b) => b.at > close);
+      events.push({ at: m.index, kind: 'create', replace: !!m[1], name, key: params.map((p) => p.type).join(', '), params, body: body ? body.text : '' });
+    }
+    for (const m of code.matchAll(/\bdrop\s+function\s+(?:if\s+exists\s+)?([^;]+?)(?:\s+(?:cascade|restrict))?\s*;/gi)) {
+      for (const item of splitTop(m[1])) {
+        const im = item.match(/^(?:public\.)?(\w+)\s*(?:\(([\s\S]*)\))?$/);
+        if (!im) { unreadable.push([item, `${f}: «drop function ${item.slice(0, 60)}» cannot be read`]); continue; }
+        events.push({ at: m.index, kind: 'drop', name: im[1].toLowerCase(), key: im[2] === undefined ? null : splitTop(im[2]).map(argType).filter((x) => x !== null).join(', ') });
+      }
+    }
+    for (const m of code.matchAll(/\b(grant|revoke)\s+([^;]+?)\s+on\s+(?:(?:function|routine)s?\s+([^;]+?)|all\s+(?:functions|routines)\s+in\s+schema\s+([^;]+?))\s+(?:to|from)\s+([^;]+);/gi)) {
+      const privs = m[2].toLowerCase();
+      if (/grant\s+option\s+for/.test(privs) || !/\b(?:execute|all)\b/.test(privs)) continue;
+      const roles = [...m[5].matchAll(/\b(public|anon|authenticated)\b/gi)].map((r) => r[1].toLowerCase());
+      if (!roles.length) continue;
+      const on = m[1].toLowerCase() === 'grant';
+      if (m[4] !== undefined) { if (/\bpublic\b/i.test(m[4])) events.push({ at: m.index, kind: 'acl', name: '*', key: null, roles, on }); continue; }
+      for (const item of splitTop(m[3])) {
+        const im = item.match(/^(?:public\.)?(\w+)\s*(?:\(([\s\S]*)\))?$/);
+        if (!im) { unreadable.push([item, `${f}: «${m[1]} … on function ${item.slice(0, 60)}» cannot be read`]); continue; }
+        events.push({ at: m.index, kind: 'acl', name: im[1].toLowerCase(), key: im[2] === undefined ? null : splitTop(im[2]).map(argType).filter((x) => x !== null).join(', '), roles, on });
+      }
+    }
+    events.sort((a, b) => a.at - b.at);
+    for (const e of events) {
+      if (e.kind === 'acl' && e.name === '*') { for (const ov of Object.values(fns)) for (const o of ov.values()) for (const r of e.roles) { o.acl[r] = e.on; o.aclBy = f; } continue; }
+      const ov = fns[e.name] || (fns[e.name] = new Map());
+      if (e.kind === 'create') {
+        const had = ov.get(e.key);
+        if (had && e.replace) Object.assign(had, { params: e.params, body: e.body, file: f });   // OR REPLACE keeps the ACL
+        else ov.set(e.key, { key: e.key, params: e.params, body: e.body, file: f, acl: { public: true, anon: true, authenticated: true }, aclBy: f });
+      } else if (e.kind === 'drop') {
+        if (e.key === null) ov.clear(); else ov.delete(e.key);
+      } else {
+        const targets = e.key === null ? [...ov.values()] : [ov.get(e.key)].filter(Boolean);
+        if (!targets.length) aclMiss.push([e.name, `${f}: ${e.on ? 'grant' : 'revoke'} on ${e.name}(${e.key === null ? '' : e.key}) names no overload that exists at that point of the replay — Postgres refuses the file`]);
+        for (const o of targets) for (const r of e.roles) { o.acl[r] = e.on; o.aclBy = f; }
+      }
+    }
+  }
+  // Read only to say WHY a function is absent: a pending file is never read as the schema.
+  const pendingDef = (name) => (exists('backend/pending') ? fs.readdirSync(path.join(root, 'backend/pending')) : [])
+    .filter((p) => p.endsWith('.sql') && new RegExp('\\bcreate\\s+(?:or\\s+replace\\s+)?function\\s+(?:public\\.)?' + name + '\\s*\\(', 'i').test(read('backend/pending/' + p)))
+    .map((p) => 'backend/pending/' + p);
+  const absent = (name) => { const p = pendingDef(name); return `no file in backend/migrations leaves ${name}() in place` + (p.length ? ` (${p.join(', ')} defines it: not yet applied and moved into migrations/)` : ''); };
+
+  // (2) the RPCs the Worker calls, read at their call sites: a literal name and one object literal.
+  const calls = [];
+  for (const m of worker.matchAll(/(?<![\w$.])rpc\s*\(/g)) {
+    if (/\bfunction\s+$/.test(worker.slice(Math.max(0, m.index - 24), m.index))) continue;   // the definition
+    const open = m.index + m[0].length - 1, close = closeAt(worker, open);
+    const args = close < 0 ? [] : splitTop(worker.slice(open + 1, close));
+    const nm = (args[0] || '').match(/^'(\w+)'$/), obj = (args[1] || '').match(/^\{([\s\S]*)\}$/);
+    if (!nm || !obj || args.length !== 2) { problems.push(`${MCP} calls rpc(${(args[0] || '').slice(0, 40)}${args[1] ? ', …' : ''}) in a form this check cannot read — spell the RPC as a literal name and its arguments as one object literal: PostgREST resolves both by NAME`); continue; }
+    const names = [];
+    for (const a of splitTop(obj[1])) {
+      const am = a.match(/^([A-Za-z_]\w*)\s*:(?!:)/);
+      if (am) names.push(am[1].toLowerCase());
+      else problems.push(`${MCP} passes rpc('${nm[1]}') an argument this check cannot read as «name: value» («${a.slice(0, 40)}») — a shorthand or a spread hides the name PostgREST matches on`);
+    }
+    const dup = names.filter((n, i) => names.indexOf(n) !== i);
+    if (dup.length) problems.push(`${MCP} sends rpc('${nm[1]}') the argument ${[...new Set(dup)].join(', ')} twice`);
+    calls.push({ name: nm[1].toLowerCase(), names: [...new Set(names)] });
+  }
+  if (!calls.length) problems.push(`${MCP} makes no rpc('…', {…}) call this check can see — the RPC clauses have nothing to compare (was rpc() renamed, or the calls moved?)`);
+  const sole = (name) => { const ov = fns[name]; return ov && ov.size === 1 ? [...ov.values()][0] : null; };
+  const matched = new Map();   // RPC name → the overload its call resolves to
+  for (const c of calls) {
+    const ov = fns[c.name];
+    if (!ov || !ov.size) { problems.push(`${MCP} calls rpc('${c.name}', {${c.names.join(', ')}}), but ${absent(c.name)}`); continue; }
+    const fits = [...ov.values()].filter((o) => c.names.every((n) => o.params.some((p) => p.name === n)) && o.params.every((p) => p.dflt || c.names.includes(p.name)));
+    const shapes = [...ov.values()].map((o) => `(${o.params.map((p) => p.name + (p.dflt ? ' default' : '')).join(', ')})`).join(' | ');
+    if (fits.length === 1) { matched.set(c.name, fits[0]); continue; }
+    if (fits.length > 1) { problems.push(`${MCP} calls rpc('${c.name}', {${c.names.join(', ')}}), which ${fits.length} surviving overloads accept ${shapes} — PostgREST cannot choose (PGRST203)`); continue; }
+    let detail = '';
+    if (ov.size === 1) {
+      const o = [...ov.values()][0];
+      const miss = o.params.filter((p) => !p.dflt && !c.names.includes(p.name)).map((p) => p.name || '(unnamed)'), extra = c.names.filter((n) => !o.params.some((p) => p.name === n));
+      detail = [miss.length ? `it omits ${miss.join(', ')}` : '', extra.length ? `it sends ${extra.join(', ')}, which the SQL does not declare` : ''].filter(Boolean).join('; ');
+    }
+    problems.push(`${MCP} calls rpc('${c.name}', {${c.names.join(', ')}}), but the replayed SQL declares ${c.name}${shapes}${detail ? ' — ' + detail : ''}: PostgREST matches by argument NAME, so every call is a 404 (PGRST202)`);
+  }
+  // a statement this replay cannot read counts only when it names a function of this contract's
+  const scope = [AUTH, ...calls.map((c) => c.name)];
+  for (const [text, msg] of unreadable) if (scope.some((n) => new RegExp('\\b' + n + '\\b', 'i').test(text))) problems.push(msg);
+
+  // (3) the door: anon executes what the Worker calls, each goes through mcp_auth, no client role executes mcp_auth.
+  const execBy = (o, role) => o.acl[role] || o.acl.public;
+  const AUTH_CALL = new RegExp('\\b(?:public\\.)?' + AUTH + '\\s*\\(');
+  const AUTH_OPEN = new RegExp('\\ba\\s*:=\\s*public\\.' + AUTH + "\\(\\s*p_token\\s*\\)\\s*;\\s*if\\s+a\\s*\\?\\s*''\\s*then\\s+return\\s+a\\s*;\\s*end\\s+if\\s*;", 'i');
+  for (const [name, o] of matched) {
+    if (!execBy(o, 'anon')) problems.push(`${name}(${o.key}): the Worker calls it as anon, but after the replay anon holds no EXECUTE on it (its last grant or revoke: ${o.aclBy}) — every call is refused with 42501, which the Worker reports as an outage`);
+    const bodyCode = sqlScan(o.body).code.replace(/'(?:[^']|'')*'/g, "''");   // strings blanked: a mention inside a message is not a call
+    const openAt = bodyCode.search(AUTH_OPEN);
+    if (AUTH_CALL.test(bodyCode) && (openAt < 0 || !/\bbegin$/i.test(bodyCode.slice(0, openAt).trimEnd()))) problems.push(`${name}(${o.key}) (${o.file}) does not OPEN with «a := public.${AUTH}(p_token); if a ? 'error' then return a; end if;» — a path that answers before the one token check, or a call to another ${AUTH}, answers anyone holding the publishable key`);
+    if (!AUTH_CALL.test(bodyCode)) problems.push(`${name}(${o.key}) (${o.file}) never calls ${AUTH}() — a token function that skips the one token check answers anyone holding the publishable key`);
+  }
+  const auth = fns[AUTH];
+  if (!auth || !auth.size) problems.push(`${AUTH}(): ${absent(AUTH)} — the token check cannot be held to «no client role executes it»`);
+  else for (const o of auth.values()) for (const role of ['anon', 'authenticated']) if (execBy(o, role)) problems.push(`${AUTH}(${o.key}) is executable by ${role}${o.acl[role] ? '' : ' through PUBLIC'} after the replay (its last grant or revoke: ${o.aclBy}) — the token check must be callable by no client role: revoke all on function public.${AUTH}(…) from public, anon, authenticated`);
+  for (const [name, msg] of aclMiss) if (name === AUTH || matched.has(name)) problems.push(msg);
+
+  // (4) the refusals: every code the SQL can return is mapped by the Worker, and back.
+  const bodyOf = new Map();
+  for (const c of calls) { const o = matched.get(c.name) || sole(c.name); if (o) bodyOf.set(c.name, o.body); }
+  if (auth) for (const o of auth.values()) bodyOf.set(auth.size > 1 ? `${AUTH}(${o.key})` : AUTH, o.body);
+  const notRead = [...new Set(calls.map((c) => c.name))].filter((n) => !bodyOf.has(n)).concat(auth && auth.size ? [] : [AUTH]);
+  const sqlCodes = new Map();   // code → the functions returning it
+  const addCode = (c, fn) => (sqlCodes.get(c) || sqlCodes.set(c, new Set()).get(c)).add(fn);
+  for (const [fn, body] of bodyOf) {
+    const b = sqlScan(body).code;
+    for (const m of b.matchAll(/"error"\s*:\s*(?:"([^"]*)"|([^\s,}]*))/g)) { if (m[1] !== undefined) addCode(m[1], fn); else problems.push(`${fn}() returns an error code this check cannot read («"error": ${m[2]}») — spell it as a literal so the Worker's mapping can be held to it`); }
+    for (const m of b.matchAll(/'error'\s*,\s*(?:'([^']*)'|([^\s,)]*))/g)) { if (m[1] !== undefined) addCode(m[1], fn); else problems.push(`${fn}() builds an error code this check cannot read (jsonb_build_object('error', ${m[2]}, …)) — spell it as a literal so the Worker's mapping can be held to it`); }
+  }
+  const door = fnSrc(worker, 'doorAnswer'), sentence = fnSrc(worker, 'errorSentence');
+  const doorCodes = [...door.matchAll(/\.code\s*===\s*'([^']+)'/g)].map((m) => m[1]);
+  const sentenceCodes = [...sentence.matchAll(/\bcase\s+'([^']+)'\s*:/g)].map((m) => m[1]);
+  if (!doorCodes.length) problems.push(`${MCP} has no doorAnswer() comparing r.code with a literal — the codes answered as HTTP statuses (401, 403, 429) cannot be read`);
+  if (!sentenceCodes.length) problems.push(`${MCP} has no errorSentence() with a «case '…':» per code — the codes answered with a sentence cannot be read`);
+  const wCodes = new Set([...doorCodes, ...sentenceCodes]);
+  if (notRead.length) problems.push(`the error codes the SQL can return cannot be collected: ${notRead.map((n) => n + '()').join(', ')} ${notRead.length === 1 ? 'has' : 'have'} no surviving definition in backend/migrations that the Worker's call resolves to — its ${wCodes.size} mapped codes are compared once ${notRead.length === 1 ? 'it is' : 'they are'} in the replay`);
+  else {
+    if (!sqlCodes.size) problems.push(`${[...bodyOf.keys()].join(', ')} return no error code this check can read — the Worker's ${wCodes.size} mapped codes have nothing to be compared with`);
+    for (const [c, by] of sqlCodes) if (!wCodes.has(c)) problems.push(`${[...by].join(', ')} can return {"error": "${c}"}, which ${MCP} does not map (doorAnswer / errorSentence) — Claude would get «The request was refused.»`);
+    for (const c of wCodes) if (sqlCodes.size && !sqlCodes.has(c)) problems.push(`${MCP} maps the error code «${c}», which ${[...bodyOf.keys()].join(', ')} never return — the SQL renamed it, or the branch is stale`);
+  }
+
+  // (5) the address the app hands the owner is the Worker's name, its account's subdomain, and the path it serves.
+  const toml = (file) => {
+    const t = { ok: exists(file), tables: [], flat: {}, bad: [] };
+    if (!t.ok) return t;
+    let cur = { head: '', arr: false, keys: [] };
+    t.tables.push(cur);
+    for (const raw of read(file).split(/\r?\n/)) {
+      let q = '', line = raw;
+      for (let i = 0; i < raw.length; i++) { const ch = raw[i]; if (q) { if (ch === q) q = ''; } else if (ch === '"' || ch === "'") q = ch; else if (ch === '#') { line = raw.slice(0, i); break; } }
+      line = line.trim();
+      if (!line) continue;
+      const h = line.match(/^(\[\[?)\s*([\w.-]+)\s*\]\]?$/);
+      if (h) { cur = { head: h[2], arr: h[1] === '[[', keys: [] }; t.tables.push(cur); continue; }
+      const kv = line.match(/^([\w.-]+)\s*=\s*(.+)$/);
+      if (!kv) { t.bad.push(line); continue; }
+      const inline = kv[2].match(/^\{(.*)\}$/);
+      if (inline) for (const part of inline[1].split(',')) { const p = part.match(/^\s*([\w.-]+)\s*=\s*(.+?)\s*$/); if (p) cur.keys.push([kv[1] + '.' + p[1], p[2]]); else if (part.trim()) t.bad.push(line); }
+      else cur.keys.push([kv[1], kv[2]]);
+    }
+    const unq = (v) => v.replace(/^"([^"]*)"$|^'([^']*)'$/, '$1$2');
+    for (const tb of t.tables) { tb.keys = tb.keys.map(([k, v]) => [k, unq(v)]); if (!tb.arr) for (const [k, v] of tb.keys) t.flat[(tb.head ? tb.head + '.' : '') + k] = v; }
+    return t;
+  };
+  const mt = toml(MCP_TOML), gt = toml(GEM_TOML), mf = mt.flat, gf = gt.flat;
+  const conn = constStr(cloud, 'CONNECTOR_URL');
+  const cm = conn && conn.match(/^https:\/\/([a-z0-9-]+)\.([a-z0-9-]+)\.workers\.dev(\/[^?#\s]*)?$/);
+  if (!conn) problems.push("js/cloud.js has no «const CONNECTOR_URL = '…'» — the address the app hands the owner cannot be compared with the Worker");
+  else if (!cm) problems.push(`js/cloud.js CONNECTOR_URL «${conn}» is not https://<name>.<subdomain>.workers.dev${PATH}`);
+  else {
+    if (!mf.name) problems.push(`${MCP_TOML} has no name — CONNECTOR_URL's Worker «${cm[1]}» cannot be compared with it`);
+    else if (cm[1] !== mf.name) problems.push(`js/cloud.js CONNECTOR_URL is served by a Worker named «${cm[1]}», but ${MCP_TOML} deploys «${mf.name}» — the app would hand the owner a dead address`);
+    if ((cm[3] || '') !== PATH) problems.push(`js/cloud.js CONNECTOR_URL's path is «${cm[3] || '(none)'}», not ${PATH} — the Worker answers 404 on any other path`);
+    const proxy = constStr(jsCode(src['js/foodai.js']), 'PROXY_URL') || '';
+    const pm = proxy.match(/^https:\/\/([a-z0-9-]+)\.([a-z0-9-]+)\.workers\.dev\/?$/);
+    if (!pm || !gf.name || pm[1] !== gf.name) problems.push(`the account's workers.dev subdomain cannot be read: js/foodai.js PROXY_URL «${proxy}» is not https://<${GEM_TOML} name «${gf.name}»>.<subdomain>.workers.dev — CONNECTOR_URL's subdomain «${cm[2]}» has nothing to be compared with`);
+    else if (cm[2] !== pm[2]) problems.push(`js/cloud.js CONNECTOR_URL is on the subdomain «${cm[2]}», the Gemini Worker (js/foodai.js PROXY_URL, the same account_id) on «${pm[2]}» — one account has one workers.dev subdomain`);
+  }
+  const served = [...worker.matchAll(/\bpathname\s*!==\s*'([^']*)'/g)].map((m) => m[1]);
+  if (served.length !== 1) problems.push(`${MCP} compares url.pathname with ${served.length} literals (url.pathname !== '…') — the one path it serves cannot be read`);
+  else if (served[0] !== PATH) problems.push(`${MCP} serves «${served[0]}», but js/cloud.js CONNECTOR_URL and the design say ${PATH}`);
+
+  // (6) the deploy file.
+  if (!mt.ok) problems.push(`${MCP_TOML} is missing`);
+  if (!gt.ok) problems.push(`${GEM_TOML} is missing — the account and the date the two Workers share cannot be compared`);
+  for (const l of mt.bad) problems.push(`${MCP_TOML}: a line this check cannot read («${l.slice(0, 60)}») — each line a [table], a [[table]] or key = value`);
+  if (mt.ok && mf.main !== path.basename(MCP)) problems.push(`${MCP_TOML} main = «${mf.main}», not «${path.basename(MCP)}» — it would deploy a file none of these clauses read`);
+  for (const k of ['account_id', 'compatibility_date']) {
+    if (!mf[k] || !gf[k]) problems.push(`${!mf[k] ? MCP_TOML : GEM_TOML} has no top-level ${k} — the two Workers' ${k} cannot be compared`);
+    else if (mf[k] !== gf[k]) problems.push(`${MCP_TOML} ${k} = «${mf[k]}» vs ${GEM_TOML} ${k} = «${gf[k]}» — ${k === 'account_id' ? 'the connector would deploy to another account, and another workers.dev subdomain than CONNECTOR_URL names' : 'one runtime for the two Workers, the date the Gemini Worker was read back on'}`);
+  }
+  if (mf.preview_urls !== 'false') problems.push(`${MCP_TOML} preview_urls = «${mf.preview_urls}», not false — with workers_dev on, wrangler leaves every uploaded version reachable at its own public address, so a Worker-side fix stays undone in the old versions`);
+  if (mf.workers_dev !== 'true') problems.push(`${MCP_TOML} workers_dev = «${mf.workers_dev}», not true — the workers.dev address CONNECTOR_URL names would go offline`);
+  const limiters = (t) => t.tables.filter((tb) => tb.arr && ((tb.head === 'unsafe.bindings' && tb.keys.some(([k, v]) => k === 'type' && v === 'ratelimit')) || tb.head === 'ratelimits'))
+    .map((tb) => (tb.keys.find(([k]) => k === 'namespace_id') || [])[1]).filter(Boolean);
+  const mNs = limiters(mt), gNs = limiters(gt);
+  if (!mNs.length) problems.push(`${MCP_TOML} declares no rate limit binding with a namespace_id (a [[unsafe.bindings]] of type "ratelimit") — the per-IP gate is gone, and it fails open`);
+  if (!gNs.length) problems.push(`${GEM_TOML} declares no rate limit namespace_id — the connector's cannot be held apart from it`);
+  for (const ns of mNs.filter((n) => gNs.includes(n))) problems.push(`${MCP_TOML} rate limit namespace_id «${ns}» is the Gemini Worker's (${GEM_TOML}) — the two Workers would spend one counter per IP`);
+  if (mf['observability.enabled'] !== 'true') problems.push(`${MCP_TOML}: [observability] enabled = «${mf['observability.enabled']}», not true — wrangler turns the Worker's own logs OFF on a deploy whose config omits it`);
+  if (mf['observability.logs.invocation_logs'] !== 'false') problems.push(`${MCP_TOML}: [observability.logs] invocation_logs = «${mf['observability.logs.invocation_logs']}», not false — the platform's per-request logs would keep every request's Authorization header: the connector token`);
+  const HEADS = ['', 'unsafe.bindings', 'ratelimits', 'observability', 'observability.logs'];
+  for (const h of [...new Set(mt.tables.map((tb) => tb.head || ''))]) if (!HEADS.includes(h)) problems.push(`${MCP_TOML} has a [${h}] table — this contract reads the top level, ${HEADS.filter(Boolean).map((x) => '[' + x + ']').join(', ')} and nothing else: an environment, a secret store or another binding is deploy configuration no clause here holds`);
+  const envRead = (fnSrc(worker, 'ipFlooding').match(/\benv\s*&&\s*env\.(\w+)/) || [])[1];
+  const bound = mt.tables.filter((tb) => tb.arr && (tb.head === 'unsafe.bindings' || tb.head === 'ratelimits')).map((tb) => (tb.keys.find(([k]) => k === 'name') || [])[1]);
+  if (mt.ok && (!envRead || !bound.includes(envRead))) problems.push(`${MCP_TOML} binds the rate limiter as «${bound.join(', ') || '?'}» while ${MCP} reads env.${envRead || '?'} — a binding under another name is not there for the Worker, and the per-IP gate fails open`);
+  const SECRET_NAME = /(?:^|[_-])(?:key|secret|token|password|passwd|pwd|credentials?)s?$/i;
+  const SECRET_VALUE = /\b(?:sb_secret_\w+|eyJ[\w-]{10,}\.[\w-]+|fit_[\w-]{20,}|sk[-_][A-Za-z0-9]{16,})/;
+  for (const tb of mt.tables) {
+    if (/(?:^|\.)vars$/.test(tb.head)) problems.push(`${MCP_TOML} has a [${tb.head}] table — this Worker holds no variable and no secret, and a [vars] value is committed in plain text`);
+    for (const [k, v] of tb.keys) {
+      const full = (tb.head ? tb.head + '.' : '') + k;
+      if (/(?:^|\.)vars\./.test(full) && !/(?:^|\.)vars$/.test(tb.head)) problems.push(`${MCP_TOML} sets ${full} — vars on this Worker are committed in plain text, and it needs none`);
+      if (SECRET_NAME.test(k.split('.').pop())) problems.push(`${MCP_TOML} assigns ${full} — a secret-looking name in a committed deploy file; this Worker holds no secret`);
+      else if (SECRET_VALUE.test(v)) problems.push(`${MCP_TOML} ${full} holds a secret-looking value — this Worker holds no secret, and this file is committed`);
+    }
+  }
+
+  // (7) the tools the Worker registers are the design's.
+  const toolsSrc = (worker.match(/^const TOOLS\s*=\s*\[[\s\S]*?^\];/m) || [''])[0];
+  const wTools = [...toolsSrc.matchAll(/\bname:\s*'([^']*)'/g)].map((m) => m[1]);
+  const toolCount = (toolsSrc.match(/\bannotations:/g) || []).length;
+  if (!toolsSrc) problems.push(`${MCP} has no «const TOOLS = [ … ];» at column 0 — the tools it registers cannot be read`);
+  else if (!wTools.length || wTools.length !== toolCount) problems.push(`${MCP}: TOOLS holds ${toolCount} tools (by their annotations) and ${wTools.length} literal names — a tool whose name this check cannot read`);
+  if ((worker.match(/\bTOOLS\s*=(?!=)/g) || []).length !== 1 || /\bTOOLS\s*\.\s*(?:push|unshift|splice|pop|shift|sort|reverse|fill|copyWithin|length\s*=)/.test(worker)) problems.push(`${MCP} changes TOOLS after its literal (a push, a splice or a second assignment) — a tool this check never read would be served`);
+  if (!/\bTOOLS\.filter\(\s*\(t\)\s*=>\s*!t\.record\s*\|\|\s*scope\s*===\s*'full'\s*\)/.test(worker)) problems.push(`${MCP}: tools/list is not «TOOLS.filter((t) => !t.record || scope === 'full')» — a narrower filter hides a designed tool from Claude, a wider one shows a record tool to a read-only link`);
+  if (!/\bnew Map\(\s*TOOLS\.map\(/.test(worker) || !/\bTOOLS\.filter\(/.test(worker)) problems.push(`${MCP}: tools/list and tools/call are not built from TOOLS (TOOLS.filter, new Map(TOOLS.map(…))) — the names read here may not be the tools it serves`);
+  const dupTools = wTools.filter((n, i) => wTools.indexOf(n) !== i);
+  if (dupTools.length) problems.push(`${MCP} registers ${[...new Set(dupTools)].join(', ')} twice — tools/call finds only one of them`);
+  const design = exists(DESIGN) ? read(DESIGN) : '';
+  const sec4 = ((design.match(/^## 4\.[^\n]*\n([\s\S]*?)(?=^## 5\.)/m) || [])[1] || '').split(/\r?\n/);
+  const head = sec4.findIndex((l) => /^\|\s*Tool\s*\|/.test(l));
+  const designTools = [];
+  if (head >= 0) {
+    for (let i = head + 1; i < sec4.length && sec4[i].startsWith('|'); i++) {
+      const row = sec4[i].match(/^\|\s*`([a-z][a-z0-9_]*)`\s*\|/);
+      if (row) designTools.push(row[1]);
+      else if (!/^\|[\s:|-]+$/.test(sec4[i].trim())) problems.push(`${DESIGN} §4: a row of the tools table this check cannot read («${sec4[i].slice(0, 60)}»)`);
+    }
+  }
+  if (!designTools.length) problems.push(`${DESIGN} §4 has no tools table this check can read (a «| Tool | …» header, one backticked name per row) — the Worker's tools have nothing to be compared with`);
+  else {
+    const missingTools = designTools.filter((n) => !wTools.includes(n)), extraTools = [...new Set(wTools)].filter((n) => !designTools.includes(n));
+    if (missingTools.length) problems.push(`${DESIGN} §4 lists ${missingTools.join(', ')}, which ${MCP} does not register`);
+    if (extraTools.length) problems.push(`${MCP} registers ${extraTools.join(', ')}, which ${DESIGN} §4 does not list — tool names are never renamed or removed (§4): the two are one list`);
+  }
+
+  // (8) the linter reads the Worker.
+  const cfg = jsCode(read('eslint.config.js'));   // comments blanked: a commented-out glob covers nothing
+  const globRe = (g) => new RegExp('^' + (g.endsWith('/') ? g + '**' : g).split(/(\*\*\/|\*\*|\*|\?)/).map((p) => (p === '**/' ? '(?:.*/)?' : p === '**' ? '.*' : p === '*' ? '[^/]*' : p === '?' ? '[^/]' : p.replace(/[.+^${}()|[\]\\]/g, '\\$&'))).join('') + '$');
+  const globs = (key) => [...cfg.matchAll(new RegExp('\\b' + key + ':\\s*\\[([^\\]]*)\\]', 'g'))].flatMap((m) => [...m[1].matchAll(/'([^']+)'|"([^"]+)"/g)].map((x) => x[1] || x[2]));
+  const mcpJs = exists('backend/mcp') ? fs.readdirSync(path.join(root, 'backend/mcp')).filter((f) => f.endsWith('.js')).map((f) => 'backend/mcp/' + f) : [];
+  if (!mcpJs.length) problems.push('backend/mcp holds no .js file for the linter to read');
+  for (const f of mcpJs) {
+    if (!globs('files').some((g) => globRe(g).test(f))) problems.push(`eslint.config.js: no «files» glob covers ${f} — the connector would not be linted with the Gemini Worker's rules (no-undef first)`);
+    const ig = globs('ignores').find((g) => globRe(g).test(f));
+    if (ig) problems.push(`eslint.config.js ignores ${f} (through «${ig}») — the connector would not be linted at all`);
+  }
+
+  // (9) one token shape in three places, and the generator's keys pass it.
+  const wTok = constRe(worker, 'TOKEN_RE'), cTok = constRe(cloud, 'CONNECTOR_TOKEN_RE');
+  const authBodies = auth && auth.size ? [...auth.values()].map((o) => sqlScan(o.body).code) : [];
+  const sqlTok = authBodies.map((b) => (b.match(/\bp_token\s*!~\s*'([^']*)'/) || [])[1]).find(Boolean);
+  const sqlLen = authBodies.map((b) => (b.match(/\b(?:char_|octet_)?length\(\s*p_token\s*\)\s*(?:<>|!=)\s*(\d+)/) || [])[1]).find(Boolean);
+  if (auth && auth.size > 1) problems.push(`${AUTH}() has ${auth.size} overloads after the replay (${[...auth.keys()].join(' | ')}) — one token check, or an RPC can call the one that checks nothing`);
+  if (authBodies.length && !sqlLen) problems.push(`${AUTH}() compares the token's length in a form this check cannot read («length(p_token) <> N») — the length it refuses cannot be compared with the shape`);
+  const tokTests = authBodies.reduce((n, b) => n + (b.match(/\bp_token\s*(?:!?~\*?|(?:not\s+)?(?:i?like|similar\s+to)\b)/gi) || []).length, 0);
+  if (authBodies.length && tokTests !== 1) problems.push(`${AUTH}() tests p_token against ${tokTests} patterns — exactly one (p_token !~ '<the shape>'), or a second one refuses keys the app makes`);
+  if (!wTok) problems.push(`${MCP} has no «const TOKEN_RE = /…/;» — its bearer check cannot be compared`);
+  else if (!/\bTOKEN_RE\.test\(/.test(fnSrc(worker, 'bearer'))) problems.push(`${MCP}: bearer() does not test the token with TOKEN_RE — the shape compared here may not be the one it checks`);
+  if (!cTok) problems.push('js/cloud.js has no «const CONNECTOR_TOKEN_RE = /…/;» — the app\'s validator cannot be compared');
+  if (!authBodies.length) problems.push(`the SQL's token pattern cannot be compared: ${AUTH}() is not in the replay of backend/migrations`);
+  else if (!sqlTok) problems.push(`${AUTH}() tests no «p_token !~ '…'» pattern this check can read — the SQL's token shape cannot be compared`);
+  // The reference is the pattern most of the three share (on a tie, the database's): the odd one is named.
+  const SQL_SIDE = `${AUTH}()'s pattern`;
+  const tally = new Map();
+  for (const [n, s] of [[`${MCP} TOKEN_RE`, wTok], [SQL_SIDE, sqlTok], ['js/cloud.js CONNECTOR_TOKEN_RE', cTok]]) if (s) (tally.get(s) || tally.set(s, []).get(s)).push(n);
+  const ranked = [...tally].sort((a, b) => b[1].length - a[1].length || (b[1].includes(SQL_SIDE) ? 1 : 0) - (a[1].includes(SQL_SIDE) ? 1 : 0));
+  for (const [s, ns] of ranked.slice(1)) problems.push(`${ns.join(' and ')} /${s}/ vs ${ranked[0][1].join(' and ')} /${ranked[0][0]}/ — one token, three checks: a key one accepts and another refuses is a dead link that looks alive`);
+  const tok = ranked.length ? ranked[0][0] : null;
+  const tm = tok && tok.match(/^\^([A-Za-z0-9_]*)\[([^\]]+)\]\{(\d+)\}\$$/);
+  if (tok && !tm) problems.push(`the token pattern /${tok}/ is not ^<prefix>[<class>]{<n>}$ — its length cannot be compared with mcp_auth's, nor its shape with the generator`);
+  let keysRun = 0;
+  if (tm) {
+    const want = tm[1].length + Number(tm[3]);
+    if (sqlLen && Number(sqlLen) !== want) problems.push(`${AUTH}() refuses a token whose length is not ${sqlLen}, but /${tok}/ accepts ${want} characters`);
+    const mk = fnSrc(cloud, 'connectorNewKey'), enc = fnSrc(cloud, 'connectorBase64url'), alphabet = constStr(cloud, 'B64URL');
+    const gm = mk.match(/\bconst\s+(\w+)\s*=\s*new Uint8Array\((\d+)\);[\s\S]*?\bkey\s*=\s*'([^']*)'\s*\+\s*connectorBase64url\(\s*\1\s*\)/);
+    if (!gm || !enc || !alphabet) problems.push("js/cloud.js: the key generator cannot be read (connectorNewKey: const raw = new Uint8Array(N) … key = '<prefix>' + connectorBase64url(raw), and const B64URL) — what makes the key cannot be compared with what checks it");
+    else {
+      if ((mk.match(/\bkey\s*=(?!=)/g) || []).length !== 2) problems.push('js/cloud.js: connectorNewKey() assigns key again after it is made — what is handed to the owner is not what the generator made and checked');
+      if (!/\bCONNECTOR_TOKEN_RE\.test\(\s*key\s*\)/.test(mk)) problems.push('js/cloud.js: connectorNewKey() no longer checks the key it made with CONNECTOR_TOKEN_RE');
+      // Run it: 64 keys whose first character is each symbol of the alphabet in turn, every one through the shared pattern.
+      let bad = null, len = 0;
+      try {
+        const encode = new Function('B64URL', enc + '\nreturn connectorBase64url;')(alphabet);
+        const re = new RegExp(tok), n = Number(gm[2]);
+        for (let s = 0; s < 64 && !bad; s++) {
+          const b = new Uint8Array(n);
+          for (let i = 0; i < n; i++) b[i] = i ? (i * 37 + s * 101) & 255 : s << 2;
+          const k = gm[3] + encode(b);
+          len = k.length; keysRun++;
+          if (!re.test(k)) bad = k;
+        }
+      } catch (e) { problems.push(`js/cloud.js connectorBase64url() could not be run here (${e && e.name}) — the keys it makes cannot be held to the shared pattern`); }
+      if (bad) problems.push(`js/cloud.js makes keys like «${bad.slice(0, 12)}…» (${len} characters: '${gm[3]}' + ${gm[2]} random bytes in B64URL) that /${tok}/ refuses — every new key would be refused by the Worker and by ${AUTH}()`);
+    }
+  }
+
+  // (10) THE ONE refused-character class, one set of code points in three places. Each spelling is parsed into
+  // code-point ranges in its own dialect (SQL: \uXXXX and \UXXXXXXXX; JS under u: \uXXXX and \u{X…}; a-b ranges);
+  // anything else (a literal character, \p{…}, \x, a leading ^, a stray -, a backwards range) is refused as
+  // unreadable, never guessed at. Merged, then compared as SETS: the place that differs from the others is named
+  // with the ranges it adds or lacks. The two JS spellings are also asked of the engine at every edge, so this
+  // reading of them is itself checked.
+  const ENQ = 'mcp_enqueue';
+  const cpTxt = (n) => 'U+' + n.toString(16).toUpperCase().padStart(4, '0');
+  const rangesTxt = (rs) => rs.map(([a, b]) => (a === b ? cpTxt(a) : cpTxt(a) + '-' + cpTxt(b))).join(', ');
+  const inRanges = (rs, n) => rs.some(([a, b]) => n >= a && n <= b);
+  const mergeRanges = (rs) => {
+    const out = [];
+    for (const [a, b] of rs.slice().sort((x, y) => x[0] - y[0] || x[1] - y[1])) { const last = out[out.length - 1]; if (last && a <= last[1] + 1) last[1] = Math.max(last[1], b); else out.push([a, b]); }
+    return out;
+  };
+  const minusRanges = (A, B) => {
+    const out = [];
+    for (const [a0, b] of A) {
+      let a = a0;
+      for (const [c, d] of B) { if (d < a || c > b) continue; if (c > a) out.push([a, c - 1]); a = d + 1; if (a > b) break; }
+      if (a <= b) out.push([a, b]);
+    }
+    return out;
+  };
+  const parseClass = (cls, dialect) => {
+    const esc = dialect === 'sql' ? /^\\(?:u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8}))/ : /^\\u(?:([0-9A-Fa-f]{4})|\{([0-9A-Fa-f]{1,6})\})/;
+    const spelled = dialect === 'sql' ? '\\uXXXX or \\UXXXXXXXX' : '\\uXXXX or \\u{X…}';
+    const ranges = [];
+    let i = 0;
+    const point = () => {
+      const m = cls.slice(i).match(esc);
+      if (!m) return null;
+      const n = parseInt(m[1] || m[2], 16);
+      if (n > 0x10FFFF || (n >= 0xD800 && n <= 0xDFFF)) return null;   // past Unicode, or half a surrogate pair
+      i += m[0].length;
+      return n;
+    };
+    while (i < cls.length) {
+      const from = i, lo = point();
+      if (lo === null) return { err: `«${cls.slice(from, from + 12)}» at character ${from + 1} is not a ${spelled} escape of one code point` };
+      let hi = lo;
+      if (cls[i] === '-') {
+        const at = ++i;
+        hi = point();
+        if (hi === null) return { err: `the range opened at character ${from + 1} has no ${spelled} escape after its «-» («${cls.slice(at, at + 12)}»)` };
+        if (hi < lo) return { err: `the range ${cpTxt(lo)}-${cpTxt(hi)} runs backwards` };
+      }
+      ranges.push([lo, hi]);
+    }
+    return ranges.length ? { ranges: mergeRanges(ranges) } : { err: 'the class is empty' };
+  };
+  const classes = [];   // [place, ranges, is the database's]
+  const takeClass = (place, cls, dialect) => {
+    const r = parseClass(cls, dialect);
+    if (r.err) { problems.push(`${place}: ${r.err} — this check refuses what it cannot read rather than guess: spell every member as an escape`); return null; }
+    classes.push([place, r.ranges, dialect === 'sql']);
+    return r.ranges;
+  };
+  const engineAgrees = (place, cls, flags, ranges) => {
+    let re;
+    try { re = new RegExp('[' + cls + ']', flags.replace(/g/g, '')); } catch (e) { problems.push(`${place} does not compile as a JS class (${String(e && e.message).slice(0, 80)})`); return; }
+    const probe = new Set([0x200B, 0x200C, 0x200D, 0x202E, 0xE0001, 0xE0100]);
+    for (const [a, b] of ranges) for (const n of [a - 1, a, b, b + 1]) if (n >= 0 && n <= 0x10FFFF && (n < 0xD800 || n > 0xDFFF)) probe.add(n);
+    const off = [...probe].filter((n) => re.test(String.fromCodePoint(n)) !== inRanges(ranges, n)).sort((x, y) => x - y);
+    if (off.length) problems.push(`${place}: this check's reading of the class and the JS engine part at ${off.slice(0, 4).map(cpTxt).join(', ')} — the comparison cannot be trusted until the class is spelled plainly`);
+  };
+  // the database's: mcp_enqueue's constant, read from the replay of backend/migrations like every SQL clause above
+  const enq = matched.get(ENQ) || sole(ENQ);
+  if (!fns[ENQ] || !fns[ENQ].size) problems.push(`the SQL's refused-character class cannot be compared: ${absent(ENQ)}`);
+  else if (!enq) problems.push(`the SQL's refused-character class cannot be compared: ${ENQ}() has ${fns[ENQ].size} overloads in the replay and the Worker's call resolves to none of them`);
+  else {
+    const code = sqlScan(enq.body).code;
+    const defs = [...code.matchAll(/\brefused\s+constant\s+text\s*:=\s*'\[([^'\]\n]*)\]'\s*;/gi)];
+    const declared = (code.match(/\brefused\s+(?:constant\s+)?text\b/gi) || []).length;
+    if (declared > 1) problems.push(`${ENQ}() (${enq.file}) declares «refused» ${declared} times — an inner declaration shadows the class compared here`);
+    for (const m of code.matchAll(/(!?~\*?)\s*'((?:[^']|'')*)'/g)) if (/\\[uUx]|[^\x00-\x7F]/.test(m[2])) problems.push(`${ENQ}() (${enq.file}) matches a text with «${m[1]} '${m[2].slice(0, 40)}'», a second pattern that names code points — the one refused-character class is the constant «refused»`);
+    if (defs.length !== 1) problems.push(`${ENQ}() (${enq.file}) declares ${defs.length} «refused constant text := '[…]';» this check can read — the database's class cannot be compared (one constant, a plain quoted string, the whole class inside one pair of brackets)`);
+    else {
+      if (!/(?<![!~])~\s*refused\b/.test(code)) problems.push(`${ENQ}() (${enq.file}) never tests a text with «~ refused» — the class compared here may not be the one it applies`);
+      takeClass(`${ENQ}()'s refused (${enq.file})`, defs[0][1], 'sql');
+    }
+  }
+  // the app's: DB.inbox.BAD_TEXT
+  const STORE_CLASS = 'js/storage.js DB.inbox BAD_TEXT';
+  const storeCode = jsCode(src['js/storage.js']);
+  const bt = [...storeCode.matchAll(/\bBAD_TEXT\s*:\s*\/\[([^\]\n]*)\]\/([a-z]*)\s*[,}]/g)];
+  if (bt.length !== 1) problems.push(`js/storage.js spells «BAD_TEXT: /[…]/flags,» ${bt.length} times — DB.inbox's class cannot be read (one literal, the whole class inside one pair of brackets)`);
+  else {
+    const [, cls, flags] = bt[0];
+    if (!flags.includes('u')) problems.push(`${STORE_CLASS} /[…]/${flags} has no u flag — without it \\u{E0000} is not one code point, and the astral ranges are not what they spell`);
+    if (flags.includes('g')) problems.push(`${STORE_CLASS} /[…]/${flags} carries the g flag — .test() with g keeps lastIndex, and the next call on another name starts in the middle`);
+    if (!/\bthis\.BAD_TEXT\.test\(/.test(storeCode)) problems.push('js/storage.js never tests a name with this.BAD_TEXT.test(…) — the class compared here may not be the one DB.inbox applies');
+    const rs = takeClass(STORE_CLASS, cls, 'js');
+    if (rs && flags.includes('u')) engineAgrees(STORE_CLASS, cls, flags, rs);
+  }
+  // the Worker's: REFUSED_CHARS (and REFUSED_ONE, only ever derived from it)
+  const WORKER_CLASS = `${MCP} REFUSED_CHARS`;
+  const rc = [...worker.matchAll(/\bconst\s+REFUSED_CHARS\s*=\s*\/\[([^\]\n]*)\]\/([a-z]*)\s*;/g)];
+  const rcSet = (worker.match(/\bREFUSED_CHARS\s*=(?!=)/g) || []).length;
+  if (rcSet > 1) problems.push(`${MCP} assigns REFUSED_CHARS ${rcSet} times — a second one (a local of the same name) is the class its functions apply, not the one compared here`);
+  if (rc.length !== 1) problems.push(`${MCP} spells «const REFUSED_CHARS = /[…]/flags;» ${rc.length} times — the Worker's class cannot be read (one literal, the whole class inside one pair of brackets)`);
+  else {
+    const [, cls, flags] = rc[0];
+    if (!flags.includes('u')) problems.push(`${WORKER_CLASS} /[…]/${flags} has no u flag — without it \\u{E0000} is not one code point, and the astral ranges are not what they spell`);
+    if (!flags.includes('g')) problems.push(`${WORKER_CLASS} /[…]/${flags} has no g flag — .replace() would take out the first refused character only`);
+    if (!/\.replace\(\s*REFUSED_CHARS\s*,\s*''\s*\)/.test(worker)) problems.push(`${MCP} never cleans a string with .replace(REFUSED_CHARS, '') — the class compared here may not be the one it applies`);
+    if (/\bREFUSED_ONE\b/.test(worker)) {
+      const oneDef = [...worker.matchAll(/\bconst\s+REFUSED_ONE\s*=\s*([^;\n]+);/g)];
+      const om = oneDef.length === 1 && oneDef[0][1].trim().match(/^new RegExp\(\s*REFUSED_CHARS\.source\s*,\s*'([a-z]*)'\s*\)$/);
+      if (!om) problems.push(`${MCP}: REFUSED_ONE is not «const REFUSED_ONE = new RegExp(REFUSED_CHARS.source, 'u');» — a second spelling of the class, which this check does not compare`);
+      else if (!om[1].includes('u') || om[1].includes('g')) problems.push(`${MCP}: REFUSED_ONE takes the flags '${om[1]}' — it needs u (code points) and no g (.test() with g keeps lastIndex)`);
+    }
+    const rs = takeClass(WORKER_CLASS, cls, 'js');
+    if (rs && flags.includes('u')) engineAgrees(WORKER_CLASS, cls, flags, rs);
+  }
+  // what the class must keep, in every place it is spelled
+  const MUST_ALLOW = [[0x200C, 'ZERO WIDTH NON-JOINER'], [0x200D, 'ZERO WIDTH JOINER'], [0xFE0E, 'VARIATION SELECTOR-15'], [0xFE0F, 'VARIATION SELECTOR-16']];
+  const MUST_REFUSE = [[0x000A, 'LINE FEED'], [0x202A, 'LEFT-TO-RIGHT EMBEDDING'], [0x202E, 'RIGHT-TO-LEFT OVERRIDE'], [0x2066, 'LEFT-TO-RIGHT ISOLATE'], [0x200B, 'ZERO WIDTH SPACE'], [0xE0001, 'LANGUAGE TAG'], [0xE0100, 'VARIATION SELECTOR-17']];
+  for (const [place, rs] of classes) {
+    for (const [n, nm] of MUST_ALLOW) if (inRanges(rs, n)) problems.push(`${place} refuses ${cpTxt(n)} ${nm} — Arabic script and emoji need it: the class must leave the two joiners and the two emoji selectors alone`);
+    for (const [n, nm] of MUST_REFUSE) if (!inRanges(rs, n)) problems.push(`${place} lets ${cpTxt(n)} ${nm} through — the class exists to refuse it`);
+  }
+  // one set: the reference is the set most places share (on a tie, the database's); every other is named with its difference
+  const byShape = new Map();
+  for (const [place, rs, isSql] of classes) {
+    const k = rangesTxt(rs), g = byShape.get(k) || byShape.set(k, { rs, places: [], sql: false }).get(k);
+    g.places.push(place); if (isSql) g.sql = true;
+  }
+  const shapes = [...byShape.values()].sort((a, b) => b.places.length - a.places.length || (b.sql ? 1 : 0) - (a.sql ? 1 : 0));
+  for (const s of shapes.slice(1)) {
+    const ref = shapes[0], more = minusRanges(s.rs, ref.rs), less = minusRanges(ref.rs, s.rs), verb = (v) => (s.places.length === 1 ? v + 's' : v);
+    problems.push(`${s.places.join(' and ')} ${[more.length ? `${verb('refuse')} ${rangesTxt(more)}` : '', less.length ? `${verb('let')} ${rangesTxt(less)} through` : ''].filter(Boolean).join(' and ')}, unlike ${ref.places.join(' and ')} — one class in three places: a name one of them accepts and another refuses is queued and then turned away`);
+  }
+
+  contract(`the Claude connector agrees with the app, the database and its deploy file: cloud.js's project and key; ${calls.length} RPC call(s) matching by NAME an overload that survives the replay of backend/migrations (${matched.size} found), each anon-executable and behind ${AUTH}(), which no client role executes; ${sqlCodes.size} SQL error codes and ${wCodes.size} mapped by the Worker, compared both ways; CONNECTOR_URL on the Worker's name, its account's subdomain and ${PATH}; the deploy file's account, date, own limiter, logs on, invocation logs off and no secret; ${wTools.length} tools = the design's ${designTools.length}; linted; one token shape in three places (${keysRun} generated keys through it); one refused-character class, read in ${classes.length} of 3 places (${shapes.length ? shapes[0].rs.length : 0} ranges)`, problems);
 }
 
 console.log(failures.length ? `\ncheck-contracts: ${failures.length} broken contract(s)` : '\ncheck-contracts: all contracts hold');

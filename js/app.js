@@ -12,7 +12,7 @@
 // build. The literal below is the fallback (file://, or a stripped query) and is
 // still bumped by `npm run release` — see CLAUDE.md "CACHE WORKFLOW".
 const VAULT_BUILD = (() => {
-  const FALLBACK = 'v447';
+  const FALLBACK = 'v448';
   try {
     const src = (document.currentScript && document.currentScript.src) || '';
     const m = src.match(/[?&]v=(\d+)/);
@@ -5250,9 +5250,19 @@ function applyConvenienceUndo(token) {
   const recipesBefore = DB.recipes.list();
   // Read BEFORE the apply pops it: which write this Undo takes back.
   const undone = DB.undo.list()[0];
-  const keepDrafts = !!undone && undone.token === token && (undone.label === 'exercise_removed' || undone.label === 'weight_deleted');
+  const keepDrafts = !!undone && undone.token === token && (undone.label === 'exercise_removed' || undone.label === 'weight_deleted' || undone.label === 'inbox_applied');
+  // What Claude recorded (the drain's notice, or «آخر التعديلات»): the operations
+  // this Undo takes back, read before the apply; null for every other write.
+  const inboxIds = !!undone && undone.token === token && undone.label === 'inbox_applied'
+    && DB.inbox && typeof DB.inbox.idsForUndo === 'function' ? DB.inbox.idsForUndo(token) : null;
   const result = DB.undo.apply(token);
   if (!result.ok) { convenienceError(result); return; }
+  // Their ledger entries say «undone» from now on (an undone operation is never
+  // applied again), and the cloud learns it at once: its ledger is the truth.
+  if (inboxIds) {
+    try { DB.inbox.markUndone(inboxIds); } catch (_) {}
+    if (window.Cloud && typeof Cloud.flush === 'function') Promise.resolve().then(() => Cloud.flush()).catch(() => {});
+  }
   if (window.Cloud && typeof Cloud.withdrawSharedRecipe === 'function' && typeof shrOrphanedIds === 'function') {
     try {
       for (const id of shrOrphanedIds(recipesBefore, DB.recipes.list())) {
@@ -5274,7 +5284,7 @@ function applyConvenienceUndo(token) {
   }
   closeModal();
   renderView(currentView);
-  showToast(t('updated'));
+  showToast(inboxIds ? t('cn_undone') : t('updated'));
 }
 function openRecentChanges() {
   const entries = DB.undo.list();
@@ -5512,7 +5522,8 @@ function renderSettings(el) {
             </div>
           </button>
         </div>
-      </div>` : ''}
+      </div>
+      <div id="connector-slot"></div>` : ''}
     </section>
 
     <section class="settings-group">
@@ -5708,6 +5719,7 @@ function renderSettings(el) {
     finally { updateSaveCenter(); }
   });
   if (window.Cloud && Cloud.configured()) populateAccount(el);
+  if (window.Cloud && Cloud.configured()) connectorFill(el);   // the Claude connector row: guarded, asked once per session
 
   // Exercise-name translation toggle (Arabic only)
   el.querySelectorAll('[data-translate-ex]').forEach((b) =>
@@ -9687,6 +9699,328 @@ function settleSkipsAfter(r) {
       || (r === 'offline' && typeof navigator !== 'undefined' && navigator.onLine === false)) settleSkips();
 }
 
+// THE CLAUDE CONNECTOR'S INBOX — the drain (backend/docs/MCP-DESIGN.md §5).
+// Claude records a meal, water or a weigh-in as an OPERATION on the server;
+// the server never writes the blob. The signed-in app pulls the operations,
+// applies them through DB.inbox.applyBatch() (one changeSlice, the house Undo)
+// and pushes; the blob's own ledger (data.inbox.applied) is what says an
+// operation landed, so a whole-blob replacement that drops an effect drops its
+// record with it, and the operation is simply offered again.
+//
+// It runs only after a sync answer that leaves this blob current — 'synced',
+// 'pushed', 'pulled', and the conflict dialog's 'ok' — from the same seams as
+// settleSkipsAfter(r), plus afterLogin and the dialog's finish(). EVERY gate is
+// passed BEFORE anything is claimed (inbox_pull claims the operations for this
+// device), and checked again after every await. Silent when there is nothing to
+// apply: no toast, no re-render, no write.
+let inboxRunning = false;     // one drain at a time in this window (the Web Lock holds the others)
+let inboxWanted = false;      // a drain stopped on a gate that opens by itself: retried ONCE on vault:push-ok
+let inboxUnlinked = null;     // { uid, known }: this foreground's inbox_pull answered «no link» for uid (syncResume forgets it)
+let inboxNoticeDue = null;    // the Undo token of a notice still waiting to be raised: its offer has not even begun
+let inboxUndoTimer = null;    // the ONE timer that tries a drain again once an Undo on offer has passed
+let inboxUndoVisible = false; // …or, the page hidden when it fired, the one listener for the page coming back
+// The gates that open by themselves; a drain stopped on one is worth one retry.
+const INBOX_WAIT = ['run', 'hidden', 'splash', 'flush', 'locked', 'undo'];
+// An open sheet, as the vault:store-adopted rule spells it (a leaving one, .is-out, is not open).
+const INBOX_SHEET_OPEN = '#modal-root .modal-overlay:not(.is-out), .sheet-overlay.open';
+// AN UNDO IS ON OFFER — the app's one reading of it, in automatic sharing's own
+// terms (food.js runAutoShare waits on a toast that carries an action, and for
+// 11 s after it offered an Undo: autoShareHold(11000)). Answers how long to
+// wait before looking again, 0 when nothing is on offer:
+//  · a toast with an action is showing: a second (its timer pauses under a
+//    pointer or the keyboard's focus, WCAG 2.2.1, so it can outlive its 10 s);
+//  · the newest undo entry is younger than the toast's 10 s and one more: the
+//    rest of that window (a plain toast may have replaced the Undo, and that
+//    entry is still the only one «آخر التعديلات» lets undo).
+// A write made under either puts a newer entry on top, and the offered Undo
+// then answers STALE. `own` is a token that is no offer to wait for (the
+// drain's own notice, about to be raised).
+const UNDO_OFFER_MS = 11000;
+function undoOnOffer(own) {
+  try {
+    const el = document.getElementById('toast');
+    if (el && el.classList.contains('show') && el.classList.contains('has-action')) return 1000;
+    const top = DB.undo.list()[0];
+    const left = top && top.token !== own ? UNDO_OFFER_MS - (Date.now() - Number(top.time)) : 0;
+    return left > 0 ? Math.min(left, UNDO_OFFER_MS) : 0;
+  } catch (_) { return 0; }
+}
+// The gates a page can answer without a request: '' when all are open.
+function inboxGate() {
+  if (typeof DB === 'undefined' || !DB.inbox || typeof DB.inbox.applyBatch !== 'function') return 'db';
+  if (typeof DB.loadFailed === 'function' && DB.loadFailed()) return 'readonly';
+  if (typeof DB.schemaTooNew === 'function' && DB.schemaTooNew()) return 'schema';
+  if (currentView === 'session-run') return 'run';
+  if (document.visibilityState !== 'visible') return 'hidden';
+  if (document.getElementById('splash')) return 'splash';
+  // The owner's own Undo, or the last notice's (raised or still due), is on
+  // offer: nothing is claimed or written under it. It passes by itself.
+  if (inboxNoticeDue || undoOnOffer()) return 'undo';
+  return '';
+}
+// The account whose session OWNS this store (the pushOnce rule), or null.
+async function inboxOwner() {
+  try {
+    const s = await Cloud.getSession();
+    const uid = s && s.user ? s.user.id : null;
+    return uid && uid === Cloud.getLastUid() ? uid : null;
+  } catch (_) { return null; }
+}
+// The Settings sheet's last connector_status answer (connectorKnown), read only.
+function inboxKnown() {
+  try { return connectorKnown; } catch (_) { return null; }
+}
+// «No link» was answered this session for this account: ask nothing again until
+// the sheet has had a newer answer (a key made in this session lifts it).
+function inboxUnlinkedFor(uid) {
+  if (!inboxUnlinked || inboxUnlinked.uid !== uid) return false;
+  if (inboxKnown() !== inboxUnlinked.known) { inboxUnlinked = null; return false; }
+  return true;
+}
+// The blob is current and nothing waits to go up: Cloud.flush() would upload the
+// whole blob again for nothing (push() always sends it), so the answer is 'ok'
+// without a request. Anything else — dirty, a push in flight, an error — flushes.
+async function inboxFlush(clean) {
+  try {
+    if (clean && typeof Cloud.syncState === 'function') {
+      const st = Cloud.syncState();
+      if (st && st.status === 'synced' && st.dirty === false) return 'ok';
+    }
+    return await Cloud.flush();
+  } catch (_) { return 'error'; }
+}
+function drainInboxAfter(r) {
+  if (r !== 'synced' && r !== 'pushed' && r !== 'pulled' && r !== 'ok') return Promise.resolve('skip');
+  return inboxDrain(false);
+}
+// Answers why it ended (for the suite): 'applied', 'empty', 'conflict', or the
+// gate that stopped it. Never throws.
+async function inboxDrain(retry) {
+  const stop = (gate) => {
+    if (!retry && INBOX_WAIT.indexOf(gate) !== -1) inboxWanted = true;
+    if (!retry && gate === 'splash') setTimeout(() => inboxAfterSplash(0), 200);
+    // An Undo on offer ends by itself, and no push need follow it: the drain is
+    // tried again once it has passed, however this attempt was started.
+    if (gate === 'undo') { inboxWanted = true; inboxAfterUndo(); }
+    return 'gate:' + gate;
+  };
+  try {
+    if (inboxRunning) return 'gate:running';
+    if (!window.Cloud || typeof Cloud.configured !== 'function' || !Cloud.configured()) return 'gate:cloud';
+    if (['inboxPull', 'inboxMayAsk', 'flush', 'getSession', 'getLastUid'].some((k) => typeof Cloud[k] !== 'function')) return 'gate:cloud';
+    if (!Cloud.inboxMayAsk()) return 'gate:off';   // «not available» for this account, younger than a week
+    const g = inboxGate();
+    if (g) return stop(g);
+    inboxRunning = true;
+    inboxWanted = false;
+  } catch (_) { return 'gate:error'; }
+  try {
+    const uid = await inboxOwner();
+    if (!uid) return 'gate:owner';
+    if (inboxUnlinkedFor(uid)) return 'gate:unlinked';
+    // FLUSH FIRST: the operations are applied over the copy the cloud holds, or not at all.
+    if (await inboxFlush(true) !== 'ok') return stop('flush');
+    const g = inboxGate();
+    if (g) return stop(g);
+    if (await inboxOwner() !== uid) return 'gate:owner';
+    const claim = () => inboxClaim(uid, stop);
+    // Held from the pull to the last push, across every window of this origin
+    // (they share the device id the claim is made under). A lock that could not
+    // be TAKEN is answered by draining without it, as pushExclusive does.
+    if (typeof navigator !== 'undefined' && navigator.locks && typeof navigator.locks.request === 'function') {
+      let ran = false;
+      try {
+        return await navigator.locks.request('vault-inbox', { ifAvailable: true }, (lock) => { ran = true; return lock ? claim() : stop('locked'); });
+      } catch (e) { if (ran) throw e; }
+    }
+    return await claim();
+  } catch (_) {
+    return 'gate:error';
+  } finally {
+    inboxRunning = false;
+  }
+}
+// Under the lock: pull, trim, apply, push, then repaint and say what landed.
+async function inboxClaim(uid, stop) {
+  let p = null;
+  try { p = await Cloud.inboxPull(); } catch (_) { p = null; }
+  if (!p || p.ok !== true) return 'gate:pull';
+  if (p.available !== true) return 'gate:off';
+  if (await inboxOwner() !== uid) return 'gate:owner';
+  // The answer is acted on only by a page still in the state that asked for it,
+  // read after the last await and before anything is written: an Undo offered
+  // while the owner was being asked must still stop the apply.
+  const g = inboxGate();
+  if (g) return stop(g);
+  if (p.keep_after) { try { DB.inbox.trim(p.keep_after); } catch (_) {} }
+  if (p.linked !== true) inboxUnlinked = { uid, known: inboxKnown() };
+  const rest = (Array.isArray(p.ops) ? p.ops : []).filter((o) => !!o && !DB.inbox.has(o.id));
+  if (!rest.length) return 'empty';
+  const res = DB.inbox.applyBatch(rest);
+  if (!res || res.ok !== true) return 'gate:retry';
+  // Only operations dated past this device's tomorrow: nothing applied, nothing
+  // said, no second pull — the next ordinary trigger asks again. A batch that
+  // left some of them (res.retry) and applied the rest goes on as any other.
+  if (!res.changed) return res.retry ? 'gate:future' : 'empty';
+  if (res.undoToken) inboxRepaint();   // effects landed (a refusal alone changes nothing on screen)
+  // never push(): it can hand back an upload whose snapshot predates the apply
+  const f = await inboxFlush(false);
+  if (f === 'conflict') return 'conflict';   // the conflict prompt owns the toast
+  inboxNotice(res);
+  return 'applied';
+}
+// The screens that draw what a batch writes — a meal, water, a weigh-in, and
+// the figures read from them (the day's calories and cups left, the reminders
+// that state them). Any other screen is left as it is: a repaint there would
+// only rebuild what the owner is working on.
+const INBOX_VIEWS = ['home', 'food', 'foodlog', 'suggestions', 'day', 'notifications'];
+// A field being typed in: any input but a toggle or a button, a select, a
+// textarea, an editable box.
+const INBOX_TYPING = 'input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="range"]):not([type="color"]):not([type="file"]):not([type="image"]), select, textarea, [contenteditable]:not([contenteditable="false"])';
+let inboxRepaintOn = null;    // the field a held repaint waits on to be left
+// The vault:store-adopted rule (not under an open sheet, not in the guided run),
+// narrowed: only a screen that shows what the batch changed, and never under
+// the caret. MEASURED (2026-12-21, the drain suite's page): a repaint rebuilt a
+// set field being typed on the day page (focus lost, a half-typed «62.» gone)
+// and a reminder's time field on the notifications page. While a field of the
+// screen is being typed in, the repaint waits for it to be left; the scroll
+// position is kept.
+function inboxRepaint() {
+  try {
+    if (document.querySelector(INBOX_SHEET_OPEN)) return;
+    if (currentView === 'session-run' || INBOX_VIEWS.indexOf(currentView) === -1) return;
+    const view = document.querySelector(`.view[data-view="${currentView}"]`);
+    const a = document.activeElement;
+    if (view && a && a !== document.body && view.contains(a) && a.matches(INBOX_TYPING)) {
+      if (inboxRepaintOn !== a) {
+        inboxRepaintOn = a;
+        a.addEventListener('focusout', () => { if (inboxRepaintOn === a) inboxRepaintOn = null; setTimeout(inboxRepaint, 0); }, { once: true });
+      }
+      return;
+    }
+    const main = document.querySelector('.main');
+    const y = main ? main.scrollTop : 0;
+    renderView(currentView);
+    if (main && main.scrollTop !== y) main.scrollTop = y;
+  } catch (_) {}
+}
+// One kind word, each a whole literal key (contract 38).
+function inboxKindWord(op, code) {
+  if (op === 'food.add') return t('cn_k_food');
+  if (op === 'water.add') return t('cn_k_water');
+  if (op === 'weight.set') return code === 'weight_exists' ? t('cn_k_weight_dup') : t('cn_k_weight');
+  return '';   // an operation this build does not know: there is no word for it
+}
+// ONE notice: the kinds recorded, each once, no count, the day named when it is
+// not today; the refused ones in a second sentence. The Undo is the house Undo.
+function inboxNoticeText(res) {
+  const sep = DB.prefs.get().lang === 'ar' ? '\u060c ' : ', ';
+  const order = ['food.add', 'water.add', 'weight.set'];
+  const today = todayISO(), yesterday = addDaysISO(today, -1);
+  // Only the operations whose EFFECT the token takes back: a same-value weigh-in
+  // is «applied» and changed nothing, so it is not announced.
+  const eff = res.undoToken && typeof DB.inbox.idsForUndo === 'function' ? DB.inbox.idsForUndo(res.undoToken) : null;
+  const applied = !res.undoToken ? [] : (res.applied || []).filter((a) => !!a && (!eff || eff.indexOf(a.id) !== -1));
+  // today first, then the other days from the newest back
+  const days = [...new Set(applied.map((a) => a.date))].sort((a, b) => (a === today ? -1 : b === today ? 1 : a < b ? 1 : -1));
+  const parts = days.map((d) => {
+    const list = order.filter((k) => applied.some((a) => a.date === d && a.op === k)).map((k) => inboxKindWord(k)).join(sep);
+    return d === today ? list : list + ' (' + (d === yesterday ? t('yesterday') : formatDateShort(d)) + ')';
+  });
+  const refusedWords = [];
+  for (const x of res.refused || []) {
+    const w = x ? inboxKindWord(x.op, x.code) : '';
+    if (w && refusedWords.indexOf(w) === -1) refusedWords.push(w);
+  }
+  const said = [];
+  if (parts.length) said.push(t('cn_applied').replace('{what}', parts.join(' \u00b7 ')));
+  if (refusedWords.length) said.push(t('cn_refused').replace('{what}', refusedWords.join(sep)));
+  // The two sentences carry no full stop of their own: a middle dot keeps them apart.
+  return { text: said.join(' \u00b7 '), undo: !!(parts.length && res.undoToken) };
+}
+function inboxNotice(res) {
+  const n = inboxNoticeText(res);
+  if (!n.text) return;
+  const token = n.undo ? res.undoToken : null;
+  if (token) inboxNoticeDue = token;   // until it is raised, no other batch is written under it
+  inboxRaise(() => {
+    // Its Undo is offered only while it can still work: the newest entry. A
+    // write made while the notice waited answers that Undo with STALE.
+    const head = token ? (DB.undo.list()[0] || {}).token : null;
+    if (token && head === token) offerUndo(n.text, res);
+    else showToast(n.text, { duration: 6000 });
+  }, token, 0);
+}
+// The notice has been raised, or will never be: a drain held for it may go on.
+function inboxNoticeEnd(token) {
+  if (token && inboxNoticeDue === token) inboxNoticeDue = null;
+  if (inboxWanted) inboxAfterUndo();
+}
+// Never behind the splash door, never into the guided run, never to a hidden
+// page, never over an open sheet (it covered what was being typed there), never
+// over another Undo still on offer: the notice waits (a second at a time, ten
+// minutes at most) and is dropped once its write has left the undo stack (a
+// pull, an adopted window).
+function inboxRaise(show, token, tries) {
+  try {
+    if (token && !DB.undo.list().some((e) => e.token === token)) { inboxNoticeEnd(token); return; }
+    if (!document.getElementById('splash') && currentView !== 'session-run' && document.visibilityState === 'visible'
+      && !document.querySelector(INBOX_SHEET_OPEN) && !undoOnOffer(token)) { inboxNoticeEnd(token); show(); return; }
+  } catch (_) { inboxNoticeEnd(token); return; }
+  if (tries < 600) setTimeout(() => inboxRaise(show, token, tries + 1), 1000);
+  else inboxNoticeEnd(token);
+}
+// A drain stopped under an Undo on offer is tried again once the offer has
+// passed — by ONE timer sized to what is left of it, never by a push: an Undo
+// pushes nothing until it is pressed. A hidden page waits for its return; a
+// notice still due calls this itself once it is raised or dropped.
+function inboxAfterUndo() {
+  if (inboxUndoTimer || inboxNoticeDue) return;
+  inboxUndoTimer = setTimeout(() => {
+    inboxUndoTimer = null;
+    if (!inboxWanted || inboxRunning) return;
+    const g = inboxGate();
+    if (g === 'undo') { inboxAfterUndo(); return; }
+    if (g === 'hidden') {
+      if (inboxUndoVisible) return;
+      inboxUndoVisible = true;
+      const back = () => {
+        if (document.visibilityState !== 'visible') return;
+        document.removeEventListener('visibilitychange', back);
+        inboxUndoVisible = false;
+        inboxAfterUndo();
+      };
+      document.addEventListener('visibilitychange', back);
+      return;
+    }
+    if (g) return;   // a gate with a retry of its own (a landed push, the splash door), or none
+    inboxWanted = false;
+    inboxDrain(true);
+  }, Math.max(250, undoOnOffer()) + 50);
+}
+// Boot's sync can answer while the splash door is still up, and a clean store
+// may push nothing for a long time: the door is watched instead (as update.js
+// watches it), and the drain is tried once more when it has gone.
+function inboxAfterSplash(waited) {
+  if (document.getElementById('splash') && waited < 10000) { setTimeout(() => inboxAfterSplash(waited + 200), 200); return; }
+  if (!inboxWanted || inboxRunning) return;
+  const g = inboxGate();
+  if (g === 'undo') { inboxAfterUndo(); return; }
+  if (g) return;
+  inboxWanted = false;
+  inboxDrain(true);
+}
+// A drain stopped on a gate that opens by itself is tried once more when a push
+// lands; the drain's own flush fires this event too, and is ignored.
+window.addEventListener('vault:push-ok', () => {
+  if (!inboxWanted || inboxRunning) return;
+  const g = inboxGate();
+  if (g === 'undo') { inboxAfterUndo(); return; }
+  if (g) return;
+  inboxWanted = false;
+  inboxDrain(true);
+});
+
 // Everything that has to follow a cloud PULL, i.e. after the whole blob was
 // replaced by a copy from another device.
 function refreshAfterSync() {
@@ -10317,6 +10651,7 @@ async function afterLogin() {
     if (synced || (hasLocal && !own)) refreshAfterSync();   // new data landed, or the store under init()'s paint was not this account's
     if (!synced) { showToast(t('sc_error')); return; }
     showToast(t('synced'));
+    drainInboxAfter(r);   // the Claude connector's inbox: this blob is the account's current one
     syncExerciseImages(); // back up / heal custom images, best-effort
   } catch (_) {
     hideAuthGate(); // never trap the user behind the gate on a transient error
@@ -10361,7 +10696,7 @@ function showConflictDialog() {
     </div>
     <div class="choice-note">${t('conflict_undo_note')}</div>
   `, { variant: 'confirm', dismissible: false });
-  const finish = () => { __conflictPending = false; closeModal(); hideAuthGate(); refreshAfterSync(); showToast(t('synced')); ensureUsername(); };
+  const finish = () => { __conflictPending = false; closeModal(); hideAuthGate(); refreshAfterSync(); showToast(t('synced')); ensureUsername(); drainInboxAfter('ok'); };
   // Both branches used to call finish() unconditionally, so a chooseCloud that
   // silently failed still said "Synced" — leaving the user's explicit "keep the
   // account's data" decision UNEXECUTED while a later logout push clobbered the
@@ -10710,6 +11045,240 @@ async function populateAccount(el) {
 }
 
 // ==========================================================================
+// THE CLAUDE CONNECTOR — the Settings row and its sheet (MCP-DESIGN.md §5)
+// ==========================================================================
+// Owner-only: the row is drawn when connector_status answers `available`, OR
+// when any link still exists (a demoted owner must still be able to cancel his
+// link). Every Cloud call is typeof-guarded: the harness stubs and the suites'
+// own Cloud objects may not carry these methods. The row is asked ONCE per
+// session: renderSettings rebuilds the page on every toggle, so a known answer
+// paints at once (an awaited repaint would blink the row out and back) and only
+// an `ok` answer is kept (a failed one is asked again on the next render).
+// The new key is shown ONCE, in a sheet that must be answered: it is written
+// into the field's value PROPERTY (never into the HTML string), the copy
+// buttons read the field when tapped, and nothing keeps or logs it.
+let connectorKnown = null;    // { uid, r }: the last ok connector_status answer this session
+let connectorAsking = null;   // { uid, p }: the request in flight, shared by every render
+let connectorBusy = false;    // one connector call at a time (a double tap makes no second key)
+function connectorLinked(r, scope) {
+  const l = r && r.links && r.links[scope];
+  return !!(l && l.linked === true);
+}
+function connectorShows(r) {
+  return !!(r && r.ok && (r.available === true || connectorLinked(r, 'full') || connectorLinked(r, 'suggest')));
+}
+// A sentence holding {date}: the day the stamp fell on, in local time, as a
+// figure. '' when the stamp cannot be read (the line is then left out).
+function connectorDated(text, at) {
+  const day = at ? dayOfTimestamp(at) : '';
+  if (!day) return '';
+  return escapeHtml(text).replace('{date}', () => `<span class="num">${escapeHtml(formatDateShort(day))}</span>`);
+}
+// A typed failure, as a sentence: cloud.js answers offline | signin | unavailable | error.
+function connectorFailText(code) {
+  if (code === 'offline') return t('auth_err_network');
+  if (code === 'signin') return t('auth_not_signed');
+  return t('cn_failed');
+}
+async function connectorUid() {
+  if (!window.Cloud || typeof Cloud.getSession !== 'function') return null;
+  try { const s = await Cloud.getSession(); return (s && s.user && s.user.id) || null; } catch (_) { return null; }
+}
+// connector_status, for this account. `force` asks again (the sheet always does).
+function connectorAsk(uid, force) {
+  if (!force && connectorKnown && connectorKnown.uid === uid) return Promise.resolve(connectorKnown.r);
+  if (!force && connectorAsking && connectorAsking.uid === uid) return connectorAsking.p;
+  const p = Promise.resolve()
+    .then(() => Cloud.connectorStatus())
+    .catch(() => ({ ok: false, code: 'offline' }))
+    .then((r) => {
+      const ans = r && typeof r === 'object' ? r : { ok: false, code: 'error' };
+      if (connectorAsking && connectorAsking.p === p) connectorAsking = null;
+      if (ans.ok) connectorKnown = { uid, r: ans };
+      return ans;
+    });
+  connectorAsking = { uid, p };
+  return p;
+}
+// The row, or nothing. Left OUT of the DOM while there is nothing to show
+// (never a [hidden] on a class that sets a display).
+function connectorRowPaint(slot, r) {
+  if (slot.__cnAnswer === r) return;
+  slot.__cnAnswer = r;
+  if (!connectorShows(r)) { slot.innerHTML = ''; return; }
+  const linked = ['full', 'suggest'].filter((s) => connectorLinked(r, s));
+  const since = linked.map((s) => r.links[s].created_at).filter((at) => at && dayOfTimestamp(at))
+    .sort((a, b) => Date.parse(a) - Date.parse(b))[0];
+  const sub = linked.length ? connectorDated(t('cn_row_on'), since) : escapeHtml(t('cn_row_off'));
+  slot.innerHTML = `
+      <div class="settings-section">
+        <button type="button" class="settings-action-row" id="connector-row">
+          <div class="settings-action-icon">${icon('sparkle', 20)}</div>
+          <div class="settings-action-main">
+            <div class="settings-action-title">${t('cn_row')}</div>
+            ${sub ? `<div class="settings-action-sub">${sub}</div>` : ''}
+          </div>
+        </button>
+      </div>`;
+  slot.querySelector('#connector-row').addEventListener('click', () => { openConnectorSheet(); });
+}
+// Settings' fill: nothing signed out, nothing until the answer says there is
+// something to show, and nothing written into a page that has been replaced.
+async function connectorFill(el) {
+  const slot = el.querySelector('#connector-slot');
+  if (!slot || !window.Cloud || typeof Cloud.connectorStatus !== 'function') return;
+  const last = typeof Cloud.getLastUid === 'function' ? Cloud.getLastUid() : null;
+  if (connectorKnown && last && connectorKnown.uid === last) connectorRowPaint(slot, connectorKnown.r);
+  const uid = await connectorUid();
+  if (!uid) { if (slot.isConnected) slot.innerHTML = ''; return; }
+  const r = await connectorAsk(uid, false);
+  if (slot.isConnected && r && r.ok) connectorRowPaint(slot, r);
+}
+// One link's block in the sheet. Create and replace only while the account may
+// link (`available`); a link that exists can always be cancelled.
+function connectorBlockHtml(r, scope, title, desc) {
+  const l = (r.links && r.links[scope]) || {};
+  const linked = l.linked === true;
+  const lines = linked
+    ? [connectorDated(t('cn_row_on'), l.created_at), l.used_at ? connectorDated(t('cn_used'), l.used_at) : escapeHtml(t('cn_unused'))]
+    : [escapeHtml(t('cn_row_off'))];
+  const acts = [];
+  if (r.available === true && !linked) acts.push(`<button type="button" class="btn btn-primary" data-cn-make="${scope}">${t('cn_make')}</button>`);
+  if (r.available === true && linked) acts.push(`<button type="button" class="btn btn-ghost" data-cn-remake="${scope}">${t('cn_remake')}</button>`);
+  if (linked) acts.push(`<button type="button" class="btn btn-ghost" data-cn-revoke="${scope}">${t('cn_revoke')}</button>`);
+  return `
+      <div class="cx-stack" data-cn-link="${scope}">
+        <div>
+          <h3 class="settings-action-title">${title}</h3>
+          <div class="settings-action-sub">${desc}</div>
+          ${lines.filter(Boolean).map((x) => `<div class="settings-action-sub" data-cn-state>${x}</div>`).join('')}
+        </div>
+        ${acts.length ? `<div class="cx-actions">${acts.join('')}</div>` : ''}
+      </div>`;
+}
+// The sheet: both links, each with its state and its actions; whether records
+// wait for this app; the static line that a link outlives a sign-out. Asked
+// afresh on every open, and the Settings row takes the same answer.
+// Answers true when it opened its sheet (the one on screen is then replaced).
+async function openConnectorSheet() {
+  if (connectorBusy || !window.Cloud || typeof Cloud.connectorStatus !== 'function') return false;
+  connectorBusy = true;
+  let r = null;
+  try {
+    const uid = await connectorUid();
+    r = uid ? await connectorAsk(uid, true) : { ok: false, code: 'signin' };
+  } finally { connectorBusy = false; }
+  const slot = document.getElementById('connector-slot');
+  if (slot && r && r.ok) connectorRowPaint(slot, r);
+  if (!r || !r.ok) { showToast(connectorFailText(r && r.code), { duration: 4000 }); return false; }
+  if (!connectorShows(r)) return false;   // the last link of an account that may no longer link: the row has left too
+  const overlay = openModal(`
+    <div class="modal-header"><h2 class="modal-title">${t('cn_row')}</h2><button type="button" class="icon-btn" data-close aria-label="${escapeHtml(t('close'))}">${icon('close', 20)}</button></div>
+    <div class="cx-stack">
+      <p class="modal-subtitle">${t('cn_intro')}</p>
+      ${r.pending > 0 ? `<p class="modal-subtitle" data-cn-waiting>${t('cn_waiting')}</p>` : ''}
+      <div class="cx-list">${connectorBlockHtml(r, 'full', t('cn_full_t'), t('cn_full_d'))}${connectorBlockHtml(r, 'suggest', t('cn_suggest_t'), t('cn_suggest_d'))}</div>
+      <p class="modal-subtitle">${t('cn_persist')}</p>
+    </div>`);
+  if (!overlay) return false;
+  overlay.querySelectorAll('[data-cn-make]').forEach((b) => b.addEventListener('click', () => { b.disabled = true; connectorCreate(b.dataset.cnMake, b); }));
+  overlay.querySelectorAll('[data-cn-remake]').forEach((b) => b.addEventListener('click', () => { connectorRemakeAsk(b.dataset.cnRemake); }));
+  overlay.querySelectorAll('[data-cn-revoke]').forEach((b) => b.addEventListener('click', () => { connectorRevokeAsk(b.dataset.cnRevoke); }));
+  return true;
+}
+// A confirm destroys the sheet it was raised over: its Cancel opens the sheet again.
+function connectorCancelReopens(overlay) {
+  const c = overlay && overlay.querySelector('[data-close]');
+  if (c) c.addEventListener('click', () => { openConnectorSheet(); });
+}
+// What each confirm says follows the link: the conversations link («full»)
+// takes the records still waiting with it; scheduled tasks («suggest») record
+// nothing, so nothing of theirs waits, and the other link is not touched.
+function connectorRemakeAsk(scope) {
+  connectorCancelReopens(confirmDialog({
+    title: t('cn_remake_q'), text: scope === 'suggest' ? t('cn_remake_text_s') : t('cn_remake_text'), confirmLabel: t('cn_replace'), variant: 'danger',
+    onConfirm: () => { connectorCreate(scope); },
+  }));
+}
+function connectorRevokeAsk(scope) {
+  connectorCancelReopens(confirmDialog({
+    title: t('cn_revoke_q'), text: scope === 'suggest' ? t('cn_revoke_text_s') : t('cn_revoke_text'), confirmLabel: t('cn_revoke'), variant: 'danger',
+    onConfirm: () => { connectorRevokeNow(scope); },
+  }));
+}
+async function connectorRevokeNow(scope) {
+  if (connectorBusy || !window.Cloud || typeof Cloud.connectorRevoke !== 'function') return;
+  connectorBusy = true;
+  let r = null;
+  try { r = await Cloud.connectorRevoke(scope); } catch (_) { r = null; } finally { connectorBusy = false; }
+  if (r && r.ok) showToast(t('cn_revoked'));
+  else showToast(connectorFailText(r && r.code), { duration: 4000 });
+  openConnectorSheet();
+}
+// A new key for one link (a new key ends the old one: the caller asked first).
+// `btn`, the sheet's «إنشاء» that was pressed: disabled for the request, and
+// enabled again on every path that leaves this sheet on screen.
+async function connectorCreate(scope, btn) {
+  if (connectorBusy || !window.Cloud || typeof Cloud.connectorNewKey !== 'function') { if (btn) btn.disabled = false; return; }
+  connectorBusy = true;
+  let r = null;
+  try { r = await Cloud.connectorNewKey(scope); } catch (_) { r = null; } finally { connectorBusy = false; }
+  if (!r || !r.ok || typeof r.key !== 'string' || !r.key) {
+    showToast(connectorFailText(r && r.code), { duration: 4000 });
+    // A sheet asked afresh replaces this one; when it could not be (its status
+    // failed too), the button pressed is pressable again.
+    if (!(await openConnectorSheet()) && btn) btn.disabled = false;
+    return;
+  }
+  connectorKeySheet(r.key);
+  // The link changed: the row takes the new answer, behind the key's sheet.
+  connectorUid().then((uid) => (uid ? connectorAsk(uid, true) : null)).then((s) => {
+    const slot = document.getElementById('connector-slot');
+    if (slot && slot.isConnected && s && s.ok) connectorRowPaint(slot, s);
+  }).catch(() => {});
+}
+// The key, ONCE. A sheet that must be answered (dismissible:false: Escape, the
+// backdrop, the drag and Back do nothing), whose only exit is «تم».
+function connectorKeySheet(key) {
+  const overlay = openModal(`
+    <div class="modal-header"><h2 class="modal-title">${t('cn_key_title')}</h2></div>
+    <div class="cx-stack">
+      <p class="modal-subtitle">${t('cn_key_note')}</p>
+      <label>${t('cn_addr')}<input class="input" id="cn-addr" type="text" readonly dir="ltr" spellcheck="false" autocomplete="off" autocapitalize="off"></label>
+      <label>${t('cn_key')}<input class="input" id="cn-key" type="text" readonly dir="ltr" spellcheck="false" autocomplete="off" autocapitalize="off"></label>
+      <p class="modal-subtitle">${t('cn_clip')}</p>
+      <div class="cx-actions">
+        <button type="button" class="btn btn-ghost" data-cn-copy="cn-addr">${t('cn_copy_addr')}</button>
+        <button type="button" class="btn btn-ghost" data-cn-copy="cn-key">${t('cn_copy_key')}</button>
+      </div>
+      <p class="modal-subtitle">${t('cn_howto')}</p>
+    </div>
+    <div class="form-actions"><button type="button" class="btn btn-primary" data-close aria-label="${escapeHtml(t('cn_done'))}">${t('cn_done')}</button></div>`, { dismissible: false });
+  if (!overlay) return;
+  const addr = overlay.querySelector('#cn-addr');
+  if (addr && typeof Cloud.connectorUrl === 'function') addr.value = String(Cloud.connectorUrl() || '');
+  const field = overlay.querySelector('#cn-key');
+  if (field) field.value = key;
+  overlay.querySelectorAll('[data-cn-copy]').forEach((b) => b.addEventListener('click', () => { connectorCopy(overlay.querySelector('#' + b.dataset.cnCopy)); }));
+}
+// Copy a read-only field: the clipboard API, else the field selected and
+// execCommand('copy'); when both fail the text is left selected and the toast
+// says to copy it by hand. The button's own label never changes.
+async function connectorCopy(field) {
+  if (!field) return;
+  let done = false;
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') { await navigator.clipboard.writeText(field.value); done = true; }
+  } catch (_) { done = false; }
+  if (!done) {
+    try { field.focus({ preventScroll: true }); field.select(); done = document.execCommand('copy') === true; } catch (_) { done = false; }
+  }
+  if (done) { showToast(t('cn_copied')); return; }
+  try { field.focus({ preventScroll: true }); field.select(); } catch (_) {}
+  showToast(t('cn_copy_failed'), { duration: 4000 });
+}
+
+// ==========================================================================
 // PERSONAL RECORDS VIEW
 // ==========================================================================
 // Manage the exercises the user created themselves: list all custom exercises,
@@ -10964,6 +11533,7 @@ async function bootCloud() {
     else if (r === 'conflict') showConflictDialog(); // both sides changed → ask
     else if (r === 'duplicate' || r === 'held') { showDuplicateAccountDialog(r); return; }   // nothing below may act as the second account
     else settleSkipsAfter(r);   // seam (c): boot's first sync attempt has resolved
+    drainInboxAfter(r);         // the Claude connector's inbox: only an answer that leaves this blob current
   } catch (_) {}
   ensureUsername(); // enforce a handle for already-logged-in users too
   if (Cloud.touchLastSeen) Cloud.touchLastSeen();  // fire-and-forget activity stamp
@@ -11536,6 +12106,11 @@ function afterScripts(fn) {
     else if (r === 'conflict') showConflictDialog();
     else if (r === 'duplicate' || r === 'held') showDuplicateAccountDialog(r);
     else settleSkipsAfter(r);   // seam (b): 'synced' is the fast path's «nothing moved»
+    // «No link» holds for one foreground: a link made in Claude since the app was
+    // last in front is found at this resume. A throttled or busy resume is the
+    // same foreground and forgets nothing (a burst still costs one request).
+    if (r === 'synced' || r === 'pushed' || r === 'pulled') inboxUnlinked = null;
+    drainInboxAfter(r);         // the Claude connector's inbox: only an answer that leaves this blob current
   }
   // "Sync resumes when you reconnect" — app.js has promised this to the user in
   // both languages since the offline grace path was written, and NOTHING

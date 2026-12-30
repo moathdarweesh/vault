@@ -1,0 +1,37 @@
+# Deploy config for the Claude connector Worker (backend/docs/MCP-DESIGN.md section 4).
+#
+# Deploy with `npx wrangler deploy` from THIS folder. The account and the
+# compatibility date are the Gemini Worker's (backend/worker/wrangler.toml).
+#
+# NO SECRET belongs to this Worker, in this file or on the Worker: it calls three
+# Supabase RPCs as anon with the publishable key, and the raw connector token is
+# an argument the database hashes and checks itself (design section 2, decision 7).
+name = "fitness-mcp"
+main = "mcp-worker.js"
+compatibility_date = "2026-06-26"
+account_id = "0a42647a2fbbceac9c5ae48e5399ecba"
+# preview_urls off: with workers_dev on, wrangler otherwise leaves every uploaded version reachable at
+# its own public URL, so a later fix to this Worker would stay bypassable through an older version.
+workers_dev = true
+preview_urls = false
+
+# Cloudflare's own rate limiter, shared across isolates: 120 requests a minute
+# per IP. The gate fails OPEN when the binding is absent or throws; the hourly
+# window per token (300) lives in the database and is the one that holds.
+# namespace_id is a number this Worker chooses (the Gemini Worker has 1001).
+[[unsafe.bindings]]
+name = "RATE_LIMITER"
+type = "ratelimit"
+namespace_id = "1002"
+simple = { limit = 120, period = 60 }
+
+# The Worker's own console lines (counts, statuses and error class names only)
+# are kept; wrangler turns observability off on a deploy whose config omits it.
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+# The platform's AUTOMATIC per-request logs stay off: every request carries the
+# connector token in its Authorization header, and nothing here may keep it.
+[observability.logs]
+invocation_logs = false
