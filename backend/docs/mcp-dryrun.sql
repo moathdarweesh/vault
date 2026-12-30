@@ -1,6 +1,6 @@
 -- ============================================================================
 -- mcp-dryrun.sql — the POSITIVE matrix of backend/docs/MCP-DESIGN.md §3 for
--- backend/pending/36_mcp-connector-v32.sql, plus mcp_read timed on a ~4.8 MB
+-- backend/migrations/36_mcp-connector-v32.sql, plus mcp_read timed on a ~4.8 MB
 -- blob under anon's 3 s statement timeout.
 --
 -- HOW IT RUNS: AFTER the migration's body, in the SAME transaction (send the
